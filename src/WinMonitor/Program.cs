@@ -147,9 +147,9 @@ public sealed class WinMonitorContext : ApplicationContext
     // recording whatever smart polling happened to sample. Cached: OnSnapshot runs per tick.
     private readonly Action _requestLoggingSweep;
 
-    // CSV export lifetime is tracked here, not on MainForm. Closing to the tray and a theme change
-    // both dispose that form while the export worker keeps running, and a disposed form cannot tell
-    // ExitApp that a write is still in flight.
+    // Export lifetime is tracked here, not on a window. Closing to the tray, closing Settings and a
+    // theme change all dispose the window while its worker keeps running, and a disposed window
+    // cannot tell ExitApp that a write is still in flight.
     private readonly SessionExportCoordinator _exports = new();
 
     // EC sensor definitions now travel with the settings draft, so an Apply has to publish them to
@@ -257,13 +257,16 @@ public sealed class WinMonitorContext : ApplicationContext
     }
 
     /// <summary>
-    /// True while any CSV export worker is running. Owned by the context because every window that
+    /// True while any export worker is running. Owned by the context because every window that
     /// can start an export can also be disposed while it runs (close-to-tray, theme recreation).
     /// </summary>
     public bool IsExportInProgress => _exports.IsExportInProgress;
 
     internal Task<string> ExportTimeSeriesCsvAsync(string path)
         => _exports.RunAsync(() => Stats.ExportTimeSeriesCsv(path));
+
+    internal Task<string> ExportDiagnosticBundleAsync(string path, DiagnosticBundleSnapshot snapshot)
+        => _exports.RunAsync(() => DiagnosticBundleExporter.Export(path, snapshot));
 
     // ---------- data fan-out ----------
 
@@ -754,7 +757,7 @@ public sealed class WinMonitorContext : ApplicationContext
     {
         if (_exiting) return;
 
-        // A CSV export runs on a worker thread; ExitThread would kill it mid-write, abandoning the
+        // An export runs on a worker thread; ExitThread would kill it mid-write, abandoning the
         // export and leaving its temporary file beside the user's chosen destination. The flag lives
         // on the context, so this still fires after the window that started it was disposed.
         if (IsExportInProgress)
@@ -763,7 +766,7 @@ public sealed class WinMonitorContext : ApplicationContext
             var answer = MessageBox.Show(owner, Loc.T("main.export_busy"), Loc.T("app.name"),
                 MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2);
             if (answer != DialogResult.Yes) return;
-            Diag.Log("app", "Exit requested while a CSV export was still running; file may be truncated");
+            Diag.Log("app", "Exit requested while an export was still running; it was abandoned");
         }
 
         // If a settings dialog is still open, close it first so its OnFormClosing revert runs;

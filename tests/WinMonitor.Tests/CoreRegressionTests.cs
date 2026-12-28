@@ -57,6 +57,14 @@ var tests = new (string Name, Action Run)[]
     (nameof(HistoryLifecycleTests.ResetAndObservationState), HistoryLifecycleTests.ResetAndObservationState),
     (nameof(HistoryLifecycleTests.BatchedHistoryScan), HistoryLifecycleTests.BatchedHistoryScan),
     (nameof(HistoryLifecycleTests.VisibleWindowReuse), HistoryLifecycleTests.VisibleWindowReuse),
+    ("DiagnosticBundle" + nameof(DiagnosticBundleTests.Contents), DiagnosticBundleTests.Contents),
+    (nameof(DiagnosticBundleTests.ThermalEventsAreWithheld), DiagnosticBundleTests.ThermalEventsAreWithheld),
+    (nameof(DiagnosticBundleTests.UnreviewedLogTextIsWithheld), DiagnosticBundleTests.UnreviewedLogTextIsWithheld),
+    (nameof(DiagnosticBundleTests.OverlappingIdentifiersLeaveNoRemainder), DiagnosticBundleTests.OverlappingIdentifiersLeaveNoRemainder),
+    (nameof(DiagnosticBundleTests.HistoricalIdentifiersAreRedacted), DiagnosticBundleTests.HistoricalIdentifiersAreRedacted),
+    (nameof(DiagnosticBundleTests.ShortUserLabelsAreRedacted), DiagnosticBundleTests.ShortUserLabelsAreRedacted),
+    (nameof(DiagnosticBundleTests.OversizedLogIsCutAfterRedaction), DiagnosticBundleTests.OversizedLogIsCutAfterRedaction),
+    (nameof(DiagnosticBundleTests.FailedExportPreservesDestination), DiagnosticBundleTests.FailedExportPreservesDestination),
 };
 
 int failures = 0;

@@ -10,6 +10,7 @@ public sealed partial class SettingsForm
 {
     private System.Windows.Forms.Timer? _diagnosticsTimer;
     private TextBox? _diagnosticsText;
+    private Button? _diagnosticBundleButton;
 
     /// <summary>
     /// Builds a read-only support view. It deliberately reads the live service rather than the
@@ -58,6 +59,14 @@ public sealed partial class SettingsForm
         };
         copy.Click += (_, _) => CopyDiagnostics();
 
+        _diagnosticBundleButton = new Button
+        {
+            Text = Loc.T("set.diag.export_bundle"),
+            AutoSize = true,
+            Margin = new Padding(0, 10, 8, 0),
+        };
+        _diagnosticBundleButton.Click += (_, _) => ExportDiagnosticBundle();
+
         var openLog = new Button
         {
             Text = Loc.T("set.diag.open_log"),
@@ -74,10 +83,12 @@ public sealed partial class SettingsForm
             WrapContents = true,
             Margin = new Padding(0),
         };
+        actions.Controls.Add(_diagnosticBundleButton);
         actions.Controls.Add(copy);
         actions.Controls.Add(openLog);
 
         SetOptionToolTip("tip.diagnostics.hint", hint, _diagnosticsText);
+        SetOptionToolTip("tip.diagnostics.export_bundle", _diagnosticBundleButton);
         SetOptionToolTip("tip.diagnostics.copy", copy);
         SetOptionToolTip("tip.diagnostics.open_log", openLog);
         layout.Controls.Add(hint, 0, 0);
@@ -202,6 +213,56 @@ public sealed partial class SettingsForm
         if (_diagnosticsText is null || _diagnosticsText.TextLength == 0) return;
         try { Clipboard.SetText(_diagnosticsText.Text); }
         catch { /* Clipboard can be temporarily unavailable in a remote session. */ }
+    }
+
+    private async void ExportDiagnosticBundle()
+    {
+        using var dialog = new SaveFileDialog
+        {
+            Title = Loc.T("set.diag.export_bundle_title"),
+            Filter = Loc.T("set.diag.export_bundle_filter"),
+            DefaultExt = "zip",
+            AddExtension = true,
+            OverwritePrompt = true,
+            FileName = "WinMonitor-support-"
+                + DateTime.Now.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture) + ".zip",
+        };
+        if (dialog.ShowDialog(this) != DialogResult.OK) return;
+
+        if (_diagnosticBundleButton is not null) _diagnosticBundleButton.Enabled = false;
+        try
+        {
+            // Captured here because the UI thread owns the config collections, and from the live
+            // config rather than the draft: the bundle describes what is running, not pending edits.
+            DiagnosticBundleSnapshot snapshot = DiagnosticBundleExporter.Capture(
+                _ctx.Config,
+                _ctx.Sensors.Descriptors,
+                _ctx.Stats.GetLatestValue,
+                _ctx.Sensors.GetHealthSnapshot(),
+                _ctx.Sensors.IsElevated,
+                _ctx.Sensors.CpuTelemetryAvailable,
+                _ctx.Sensors.PawnIoDetected,
+                _ctx.Sensors.PawnIoVersion,
+                _ctx.Stats.SessionHistoryBytes,
+                _ctx.Stats.SessionHistoryTruncated,
+                Diag.LogPath);
+            string path = await _ctx.ExportDiagnosticBundleAsync(dialog.FileName, snapshot);
+            if (IsDisposed || Disposing) return;
+            MessageBox.Show(this, Loc.F("set.diag.export_bundle_done", path), Loc.T("app.name"),
+                MessageBoxButtons.OK, MessageBoxIcon.Information);
+        }
+        catch (Exception ex)
+        {
+            Diag.Log("export", "Diagnostic bundle export failed", ex);
+            if (!IsDisposed && !Disposing)
+                MessageBox.Show(this, ex.Message, Loc.T("common.error"),
+                    MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+        finally
+        {
+            if (_diagnosticBundleButton is { IsDisposed: false })
+                _diagnosticBundleButton.Enabled = true;
+        }
     }
 
     /// <summary>Opens the rolling breadcrumb log — the record that survives sleep and crashes.</summary>
