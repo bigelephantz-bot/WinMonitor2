@@ -138,6 +138,38 @@ internal static class EcLifecycleTests
         Check.True(closed, "A completed controller must dispose its owned mutex.");
     }
 
+    /// <summary>A busy CPU may delay a read. That must cost one reading, not the fan for the session.</summary>
+    public static void LateReadsAreNotFatal()
+    {
+        // The gate's worker gets no processor time: the batch never starts.
+        using var processorFree = new ManualResetEventSlim(false);
+        var native = new FakePortAccess(blockRead: false);
+        using (var controller = new EmbeddedController(native, new Mutex(false), readGateTimeoutMs: 50))
+        {
+            typeof(EmbeddedController).GetField("_gate", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .SetValue(controller, new NativeCallGate("StarvedEc", processorFree.Wait));
+            controller.ReadRegisters(new[] { 0xB0 }, out bool[] flags);
+            Check.True(!flags[0], "A read that did not start has no value.");
+            Check.True(controller.Available && !IsRetained(native),
+                "The EC must stay available, because nothing is in use.");
+            processorFree.Set();
+            Check.True(SpinWait.SpinUntil(() =>
+                {
+                    byte[] values = controller.ReadRegisters(new[] { 0xB0 }, out bool[] ok, budgetMs: 5000);
+                    return ok[0] && values[0] == 123;
+                }, TimeSpan.FromSeconds(10)), "The fan should be readable again as soon as the CPU is free.");
+        }
+
+        // The read starts but comes back too late: the session is given up, the EC is not.
+        var slow = new FakePortAccess(blockRead: true);
+        using var late = new EmbeddedController(slow, new Mutex(false), readGateTimeoutMs: 50);
+        late.ReadRegisters(new[] { 0xB0 }, out _, budgetMs: 30_000);
+        Check.True(!late.Available && !late.CanReopen, "While the call is still running nothing may be reopened.");
+        slow.Release.Set();
+        Check.True(SpinWait.SpinUntil(() => late.CanReopen, TimeSpan.FromSeconds(10)),
+            "Once the call is back, polling should be allowed to open a new session.");
+    }
+
     private static bool IsRetained(object instance)
     {
         var retained = (List<object>)typeof(EmbeddedController)

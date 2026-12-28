@@ -10,7 +10,13 @@ namespace WinMonitor.Config;
 /// </summary>
 public sealed class SettingsDraft
 {
+    // What an override with nothing set looks like. Both windows delete such entries, so in the
+    // merge "no entry" and "an empty entry" have to mean the same.
+    private static readonly JsonNode EmptyOverride = JsonSerializer.SerializeToNode(new SensorOverride())!;
+
     private string _baselineJson;
+    // Profiles renamed in this draft: new name -> name in the saved configuration.
+    private readonly Dictionary<string, string> _renamedProfiles = new(StringComparer.Ordinal);
     public AppConfig Draft { get; private set; }
 
     public SettingsDraft(AppConfig live)
@@ -23,23 +29,79 @@ public sealed class SettingsDraft
     {
         string liveJson = JsonSerializer.Serialize(live);
         if (string.Equals(liveJson, _baselineJson, StringComparison.Ordinal)) return false;
-        Draft = MergeDraftNode(JsonNode.Parse(_baselineJson), JsonSerializer.SerializeToNode(Draft),
-            JsonNode.Parse(liveJson), null)?.Deserialize<AppConfig>() ?? Deserialize(liveJson);
+        Draft = MergeWith(JsonNode.Parse(liveJson)) ?? Deserialize(liveJson);
         _baselineJson = liveJson;
         return true;
     }
 
     public AppConfig BuildMergedConfig(AppConfig live)
-        => MergeDraftNode(JsonNode.Parse(_baselineJson), JsonSerializer.SerializeToNode(Draft),
-            JsonSerializer.SerializeToNode(live), null)?.Deserialize<AppConfig>() ?? Deserialize(_baselineJson);
+        => MergeWith(JsonSerializer.SerializeToNode(live)) ?? Deserialize(_baselineJson);
 
     public void Reset(AppConfig live)
     {
         _baselineJson = JsonSerializer.Serialize(live);
+        _renamedProfiles.Clear();
         Draft = Deserialize(_baselineJson);
     }
 
-    public void RestoreDefaults() => Draft = new AppConfig();
+    public void RestoreDefaults()
+    {
+        _renamedProfiles.Clear();
+        Draft = new AppConfig();
+        // The fan mapping of a known machine is one of its defaults. ConfigStore.Load adds it under
+        // the same condition; without it here the fan would be gone until the next start.
+        if (!ConfigStore.IsLoadedFromNewerSchema) KnownEcProfiles.ApplyOnce(Draft.Ec);
+    }
+
+    /// <summary>
+    /// Renames a profile of the draft and remembers which saved profile it is. Profiles merge by
+    /// name, so an unknown new name would lose whatever the main window changes in that profile
+    /// while the dialog is open.
+    /// </summary>
+    public void RenameProfile(Profile profile, string newName)
+    {
+        string savedName = _renamedProfiles.Remove(profile.Name, out string? original) ? original : profile.Name;
+        if (Draft.ActiveProfile == profile.Name) Draft.ActiveProfile = newName;
+        profile.Name = newName;
+        // A saved name that another profile already stands for was given to a new profile here.
+        if (savedName != newName && !_renamedProfiles.ContainsValue(savedName)
+            && Deserialize(_baselineJson).Profiles.Exists(p => p.Name == savedName))
+            _renamedProfiles[newName] = savedName;
+    }
+
+    private AppConfig? MergeWith(JsonNode? live)
+        => MergeDraftNode(WithDraftNames(JsonNode.Parse(_baselineJson)), JsonSerializer.SerializeToNode(Draft),
+            WithDraftNames(live), null)?.Deserialize<AppConfig>();
+
+    /// <summary>
+    /// Shows a saved configuration under the draft's profile names, so that a renamed profile meets
+    /// its own counterpart in the merge and the rename does not count as a change of the active one.
+    /// </summary>
+    private JsonNode? WithDraftNames(JsonNode? config)
+    {
+        if (_renamedProfiles.Count == 0 || config is not JsonObject root) return config;
+
+        string? DraftName(JsonNode? savedName)
+        {
+            string? name = savedName?.GetValue<string>();
+            foreach (var pair in _renamedProfiles)
+                if (string.Equals(pair.Value, name, StringComparison.Ordinal)) return pair.Key;
+            return null;
+        }
+
+        if (DraftName(root[nameof(AppConfig.ActiveProfile)]) is { } active)
+            root[nameof(AppConfig.ActiveProfile)] = active;
+        if (root[nameof(AppConfig.Profiles)] is not JsonArray profiles) return root;
+        for (int i = profiles.Count - 1; i >= 0; i--)
+        {
+            if (profiles[i] is not JsonObject profile) continue;
+            JsonNode? name = profile[nameof(Profile.Name)];
+            if (DraftName(name) is { } draftName) profile[nameof(Profile.Name)] = draftName;
+            // The draft deleted this one and gave its name to another profile.
+            else if (name is not null && _renamedProfiles.ContainsKey(name.GetValue<string>())) profiles.RemoveAt(i);
+        }
+        return root;
+    }
 
     private static AppConfig Deserialize(string json)
         => JsonSerializer.Deserialize<AppConfig>(json) ?? new AppConfig();
@@ -52,6 +114,9 @@ public sealed class SettingsDraft
 
         if (baseline is JsonObject baselineObject && draft is JsonObject draftObject && live is JsonObject liveObject)
         {
+            if (propertyName == nameof(AppConfig.SensorOverrides))
+                return MergeOverrides(baselineObject, draftObject, liveObject);
+
             var result = new JsonObject();
             var names = new HashSet<string>(StringComparer.Ordinal);
             foreach (var pair in baselineObject) names.Add(pair.Key);
@@ -62,7 +127,11 @@ public sealed class SettingsDraft
                 baselineObject.TryGetPropertyValue(name, out JsonNode? baselineValue);
                 draftObject.TryGetPropertyValue(name, out JsonNode? draftValue);
                 liveObject.TryGetPropertyValue(name, out JsonNode? liveValue);
-                result[name] = MergeDraftNode(baselineValue, draftValue, liveValue, name);
+                JsonNode? merged = MergeDraftNode(baselineValue, draftValue, liveValue, name);
+                // A key that one side removed stays removed. Writing null instead would leave an
+                // entry that every reader of the dictionary dereferences.
+                if (merged is null && !(draftObject.ContainsKey(name) && liveObject.ContainsKey(name))) continue;
+                result[name] = merged;
             }
             return result;
         }
@@ -86,6 +155,30 @@ public sealed class SettingsDraft
         // A collection with two concurrent edits has no general item identity. Prefer the draft:
         // applying a list edit must keep its selected order and explicit removals deterministic.
         return draft?.DeepClone();
+    }
+
+    /// <summary>
+    /// Merges sensor overrides property by property, also when one side has no entry for a sensor.
+    /// Unpinning the last property of an override deletes it in the main window; treating that as
+    /// "nothing to merge" would bring the pin back when the dialog renamed the same sensor.
+    /// </summary>
+    private static JsonObject MergeOverrides(JsonObject baseline, JsonObject draft, JsonObject live)
+    {
+        static JsonNode Entry(JsonObject side, string id)
+            => side.TryGetPropertyValue(id, out JsonNode? entry) && entry is not null ? entry : EmptyOverride;
+
+        var ids = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var pair in baseline) ids.Add(pair.Key);
+        foreach (var pair in draft) ids.Add(pair.Key);
+        foreach (var pair in live) ids.Add(pair.Key);
+
+        var result = new JsonObject();
+        foreach (string id in ids)
+        {
+            JsonNode? merged = MergeDraftNode(Entry(baseline, id), Entry(draft, id), Entry(live, id), null);
+            if (merged is not null && !JsonNode.DeepEquals(merged, EmptyOverride)) result[id] = merged;
+        }
+        return result;
     }
 
     /// <summary>

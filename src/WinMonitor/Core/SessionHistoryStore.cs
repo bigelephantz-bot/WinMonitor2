@@ -109,6 +109,12 @@ internal sealed class SessionHistoryStore : IDisposable
     /// <summary>True once the cap stopped the spool: exports are missing their newest samples.</summary>
     public bool Truncated { get; private set; }
 
+    /// <summary>
+    /// True once the spool could not be created or written, for example on a full disk: exports end
+    /// at that point although monitoring went on.
+    /// </summary>
+    public bool Faulted => _faulted;
+
     /// <summary>Bytes appended so far (diagnostics only).</summary>
     public long BytesWritten => _bytesWritten;
 

@@ -91,6 +91,7 @@ public static class Loc
         ["main.about"] = "About",
         ["main.export_done"] = "Exported to {0}",
         ["main.export_truncated"] = "Note: the session history reached its size cap, so the newest samples are missing from this file.",
+        ["main.export_faulted"] = "Note: writing the session history failed at some point, for example because the disk was full. The samples after that are missing from this file.",
         ["export.history_unavailable"] = "The session history could not be read, so no time series was exported. Any existing file was left unchanged.",
         ["main.export_busy"] = "An export is still running. Exiting now abandons it, and the file will not be created or updated.\r\n\r\nExit anyway?",
         ["mem.no_sensor"] = "Most consumer memory modules have no dedicated temperature sensor.",
@@ -238,6 +239,7 @@ public static class Loc
         ["bat.cycles_unavailable"] = "not reported",
         ["set.diag.history_size"] = "Session history spool",
         ["set.diag.history_truncated"] = "(cap reached — newest samples are not exported)",
+        ["set.diag.history_faulted"] = "(writing failed — later samples are not exported)",
         ["set.diag.open_log"] = "Open diagnostic log",
         ["set.diag.no_log"] = "No diagnostic log has been written yet.",
 
@@ -480,6 +482,7 @@ public static class Loc
         ["main.about"] = "關於",
         ["main.export_done"] = "已匯出至 {0}",
         ["main.export_truncated"] = "注意：工作階段歷史已達容量上限，最新的取樣未包含在此檔案中。",
+        ["main.export_faulted"] = "注意：工作階段歷史中途寫入失敗（例如磁碟空間不足），之後的取樣未包含在此檔案中。",
         ["export.history_unavailable"] = "無法讀取工作階段歷史，因此未匯出時間序列。原有檔案未被更動。",
         ["main.export_busy"] = "匯出仍在進行中。現在結束會放棄這次匯出，檔案不會建立或更新。\r\n\r\n仍要結束嗎？",
         ["mem.no_sensor"] = "多數消費級記憶體模組沒有獨立的溫度感測器。",
@@ -627,6 +630,7 @@ public static class Loc
         ["bat.cycles_unavailable"] = "未提供",
         ["set.diag.history_size"] = "工作階段歷史暫存",
         ["set.diag.history_truncated"] = "（已達上限——最新的取樣不會出現在匯出中）",
+        ["set.diag.history_faulted"] = "（寫入失敗——之後的取樣不會出現在匯出中）",
         ["set.diag.open_log"] = "開啟診斷記錄",
         ["set.diag.no_log"] = "尚未寫入任何診斷記錄。",
 

@@ -92,7 +92,10 @@ public sealed class HistoryLogger : IDisposable
         int interval = Math.Max(1, config.Logging.IntervalSeconds);
         if ((nowUtc - _lastWriteUtc).TotalSeconds < interval) return;
 
-        if (!complete)
+        // New descriptors get their display names from the UI thread a moment later: at startup, after
+        // a rescan or a resume, and when ACPI zones appear. The names are part of the file layout, so a
+        // row written before that would go to a file of its own.
+        if (!complete || !HasDisplayNames(_descriptorProvider()))
         {
             requestCompleteSnapshot?.Invoke();
             return;
@@ -432,6 +435,14 @@ public sealed class HistoryLogger : IDisposable
 
     private static string DisplayNameOf(SensorDescriptor d)
         => string.IsNullOrWhiteSpace(d.DisplayName) ? d.Name : d.DisplayName;
+
+    /// <summary>Whether every sensor that has a name has been given its display name as well.</summary>
+    private static bool HasDisplayNames(IReadOnlyList<SensorDescriptor>? descriptors)
+    {
+        for (int i = 0; i < (descriptors?.Count ?? 0); i++)
+            if (descriptors![i].DisplayName.Length == 0 && descriptors[i].Name.Length > 0) return false;
+        return true;
+    }
 
     /// <summary>RFC-4180 escaping: quote fields containing comma/quote/newline, double inner quotes.</summary>
     private static void AppendCsvField(StringBuilder sb, string field)

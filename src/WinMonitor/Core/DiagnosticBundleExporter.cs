@@ -112,6 +112,7 @@ public static class DiagnosticBundleExporter
         Version? pawnIoVersion,
         long sessionHistoryBytes,
         bool sessionHistoryTruncated,
+        bool sessionHistoryFaulted,
         string? diagnosticLogPath)
     {
         ArgumentNullException.ThrowIfNull(config);
@@ -283,7 +284,8 @@ public static class DiagnosticBundleExporter
                     ? null
                     : Redact(health.LastFailure, identifiers),
                 SessionHistoryBytes: Math.Max(0, sessionHistoryBytes),
-                SessionHistoryTruncated: sessionHistoryTruncated));
+                SessionHistoryTruncated: sessionHistoryTruncated,
+                SessionHistoryFaulted: sessionHistoryFaulted));
 
         return new DiagnosticBundleSnapshot(
             document,
@@ -536,5 +538,6 @@ public static class DiagnosticBundleExporter
         int LastSnapshotCount,
         string? FailureReason,
         long SessionHistoryBytes,
-        bool SessionHistoryTruncated);
+        bool SessionHistoryTruncated,
+        bool SessionHistoryFaulted);
 }

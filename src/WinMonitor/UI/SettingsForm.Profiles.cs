@@ -149,9 +149,7 @@ public sealed partial class SettingsForm
         name = name.Trim();
         if (name.Length == 0 || string.Equals(name, p.Name, StringComparison.Ordinal)) return;
         if (!IsValidNewProfileName(name, ignore: p)) return;
-        bool wasActive = Config.ActiveProfile == p.Name;
-        p.Name = name;
-        if (wasActive) Config.ActiveProfile = name;
+        _draft.RenameProfile(p, name);
         LoadProfilesTab();
     }
 

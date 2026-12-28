@@ -180,7 +180,13 @@ public sealed class WinMonitorContext : ApplicationContext
         _lastThrottleEnabled = config.ThrottleIndicatorEnabled;
 
         _sync = new SyncWindow();
-        _sync.TaskbarRestarted += () => Tray?.RefreshAfterTaskbarRestart();
+        _sync.TaskbarRestarted += () =>
+        {
+            // The shell also announces itself after a scale change. The taskbar may get its new DPI
+            // only after the display event was handled, so the size is read once more here.
+            IconRenderer.RefreshMetrics();
+            Tray?.RefreshAfterTaskbarRestart();
+        };
         _sync.HotkeyPressed += OnHotkeyPressed;
 
         Sensors = new SensorService(() => Config);
@@ -193,7 +199,7 @@ public sealed class WinMonitorContext : ApplicationContext
 
         Tray.OpenMainRequested += ShowMainWindow;
         Tray.OpenSettingsRequested += ShowSettings;
-        Tray.ExitRequested += ExitApp;
+        Tray.ExitRequested += () => ExitApp();
         Tray.ResetPeaksRequested += ResetPeaks;
         Tray.CompactModeRequested += ShowCompact;
         Tray.FlyoutRequested += OnFlyoutRequested;
@@ -778,9 +784,13 @@ public sealed class WinMonitorContext : ApplicationContext
         _displayMetricsSubscription?.Dispose();
     }
 
-    public void ExitApp()
+    /// <summary>
+    /// Leaves the application. Returns false when the user chose to let a running export finish, so
+    /// a window that asked for the exit knows that it has to stay open.
+    /// </summary>
+    public bool ExitApp()
     {
-        if (_exiting) return;
+        if (_exiting) return true;
 
         // An export runs on a worker thread; ExitThread would kill it mid-write, abandoning the
         // export and leaving its temporary file beside the user's chosen destination. The flag lives
@@ -790,7 +800,7 @@ public sealed class WinMonitorContext : ApplicationContext
             IWin32Window? owner = _mainForm is { IsDisposed: false } mf ? mf : null;
             var answer = MessageBox.Show(owner, Loc.T("main.export_busy"), Loc.T("app.name"),
                 MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2);
-            if (answer != DialogResult.Yes) return;
+            if (answer != DialogResult.Yes) return false;
             Diag.Log("app", "Exit requested while an export was still running; it was abandoned");
         }
 
@@ -804,6 +814,7 @@ public sealed class WinMonitorContext : ApplicationContext
         UnhookDisplaySettings();
         CleanupOwnedResources();
         ExitThread();
+        return true;
     }
 
     private void InvokeOnUi(Action action)

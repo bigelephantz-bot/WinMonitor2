@@ -44,6 +44,13 @@ public sealed class ChartControl : Control
     private const float MarkerRadius = 3.5f;
     private const float HitTolerance = 7f;
 
+    // Neighbouring readings further apart than this are not connected: nothing was measured in
+    // between, usually because the computer slept. The slowest normal cadence stays below it (an EC
+    // sensor read on every tenth tick on battery, 100 seconds).
+    private const long MaxLineGapTicks = 2 * TimeSpan.TicksPerMinute;
+    private static readonly PointF LineBreak = new(float.NaN, float.NaN);
+    private static bool IsLineBreak(PointF point) => float.IsNaN(point.X);
+
     private enum ChartScaleGroup
     {
         Temperature,
@@ -308,9 +315,10 @@ public sealed class ChartControl : Control
 
         int maxPoints = Math.Max(2, plot.Width * 2);
         int stride = visible > maxPoints ? (visible + maxPoints - 1) / maxPoints : 1;
-        // One boundary point preserves the entering segment and one extra slot retains the
-        // newest sample when stride reduction does not land on it exactly.
-        int capacity = (visible + stride - 1) / stride + 2;
+        // One boundary point preserves the entering segment, one extra slot retains the newest
+        // sample when stride reduction does not land on it exactly, and every gap takes a slot. The
+        // window has room for at most one gap per MaxLineGapTicks.
+        int capacity = (visible + stride - 1) / stride + 2 + (int)(windowSeconds * TimeSpan.TicksPerSecond / MaxLineGapTicks) + 1;
         PointF[] points = GetPointBuffer(seriesIndex, capacity);
         int count = 0;
 
@@ -322,20 +330,24 @@ public sealed class ChartControl : Control
             points[count++] = new PointF(plot.Left, y);
         }
 
-        int lastAdded = -1;
-        for (int i = firstVisible; i < historyCount; i += stride)
+        // Every sample is looked at, also the ones stride reduction leaves out: a gap has to be
+        // found between neighbouring readings, not between the points that happen to be drawn.
+        long previousTicks = 0;
+        bool gap = false;
+        for (int i = firstVisible; i < historyCount; i++)
         {
             TimedValue sample = history[i];
-            if (float.IsNaN(sample.Value) || float.IsInfinity(sample.Value))
+            if (!float.IsFinite(sample.Value))
                 continue;
-            float x = plot.Left + (float)((sample.Utc - start).TotalSeconds / windowSeconds) * plot.Width;
-            float y = plot.Bottom - (sample.Value - min) / range * plot.Height;
-            points[count++] = new PointF(x, y);
-            lastAdded = i;
-        }
-        if (lastAdded != historyCount - 1 && float.IsFinite(history[historyCount - 1].Value))
-        {
-            TimedValue sample = history[historyCount - 1];
+            if (previousTicks != 0 && sample.Utc.Ticks - previousTicks > MaxLineGapTicks)
+                gap = true;
+            previousTicks = sample.Utc.Ticks;
+            if ((i - firstVisible) % stride != 0 && i != historyCount - 1)
+                continue;
+
+            if (gap && count > 0)
+                points[count++] = LineBreak;
+            gap = false;
             float x = plot.Left + (float)((sample.Utc - start).TotalSeconds / windowSeconds) * plot.Width;
             float y = plot.Bottom - (sample.Value - min) / range * plot.Height;
             points[count++] = new PointF(x, y);
@@ -353,12 +365,15 @@ public sealed class ChartControl : Control
             yRed = plot.Bottom - (source.Red - min) / range * plot.Height;
         }
 
-        if (count >= 2)
+        for (int from = 0, to; from < count; from = to + 1)
         {
+            for (to = from; to < count && !IsLineBreak(points[to]); to++) { }
+            if (to - from < 2)
+                continue; // a single reading between two gaps has a marker but no line
             if (banded)
-                DrawBandedSeries(g, points, count, source.Color, yYellow, yRed);
+                DrawBandedSeries(g, points.AsSpan(from, to - from), source.Color, yYellow, yRed);
             else
-                g.DrawLines(GetPen(source.Color), points.AsSpan(0, count));
+                g.DrawLines(GetPen(source.Color), points.AsSpan(from, to - from));
         }
 
         DrawSeriesMarkers(g, points, count, source.Color, ShapeFor(seriesIndex));
@@ -371,7 +386,7 @@ public sealed class ChartControl : Control
         for (int i = 0; i < count; i++)
         {
             bool isLast = i == count - 1;
-            if (!isLast && points[i].X - lastX < 28f)
+            if (IsLineBreak(points[i]) || (!isLast && points[i].X - lastX < 28f))
                 continue;
             DrawMarker(g, points[i].X, points[i].Y, color, shape);
             lastX = points[i].X;
@@ -445,21 +460,21 @@ public sealed class ChartControl : Control
         }
     }
 
-    private void DrawBandedSeries(Graphics g, PointF[] points, int count,
+    private void DrawBandedSeries(Graphics g, ReadOnlySpan<PointF> points,
                                   Color baseColor, float yYellow, float yRed)
     {
         int runStart = 0;
         int runBand = SegmentBand(points[0].Y, points[1].Y, yYellow, yRed);
-        for (int i = 1; i < count - 1; i++)
+        for (int i = 1; i < points.Length - 1; i++)
         {
             int band = SegmentBand(points[i].Y, points[i + 1].Y, yYellow, yRed);
             if (band == runBand)
                 continue;
-            g.DrawLines(BandPen(runBand, baseColor), points.AsSpan(runStart, i - runStart + 1));
+            g.DrawLines(BandPen(runBand, baseColor), points.Slice(runStart, i - runStart + 1));
             runStart = i;
             runBand = band;
         }
-        g.DrawLines(BandPen(runBand, baseColor), points.AsSpan(runStart, count - runStart));
+        g.DrawLines(BandPen(runBand, baseColor), points[runStart..]);
     }
 
     protected override void OnMouseMove(MouseEventArgs e)
@@ -492,23 +507,13 @@ public sealed class ChartControl : Control
             if (count <= 0)
                 continue;
             PointF[] points = _pointBuffers[seriesIndex];
-            if (count == 1)
-            {
-                float dx = x - points[0].X;
-                float dy = y - points[0].Y;
-                float distance = dx * dx + dy * dy;
-                if (distance <= bestDistance)
-                {
-                    bestDistance = distance;
-                    bestSeries = seriesIndex;
-                }
-                continue;
-            }
-
-            for (int i = 0; i < count - 1; i++)
+            for (int i = 0; i < count; i++)
             {
                 PointF a = points[i];
-                PointF b = points[i + 1];
+                if (IsLineBreak(a))
+                    continue;
+                // The end of a line is tested as a point, which also covers a reading that stands alone.
+                PointF b = i + 1 < count && !IsLineBreak(points[i + 1]) ? points[i + 1] : a;
                 if (x < Math.Min(a.X, b.X) - HitTolerance ||
                     x > Math.Max(a.X, b.X) + HitTolerance ||
                     y < Math.Min(a.Y, b.Y) - HitTolerance ||
@@ -573,7 +578,7 @@ public sealed class ChartControl : Control
     {
         value = 0f;
         long span = after.Utc.Ticks - before.Utc.Ticks;
-        if (span <= 0 || !float.IsFinite(before.Value) || !float.IsFinite(after.Value))
+        if (span <= 0 || span > MaxLineGapTicks || !float.IsFinite(before.Value) || !float.IsFinite(after.Value))
             return false;
         double fraction = (double)(start.Ticks - before.Utc.Ticks) / span;
         value = (float)(before.Value + ((double)after.Value - before.Value) * fraction);

@@ -548,6 +548,13 @@ public sealed class SensorService : IDisposable
             if (full)
             {
                 RefreshWmiZones(allZones);
+                if (_ec.CanReopen)
+                {
+                    bool reopened = false;
+                    try { reopened = _ec.Initialize(); }
+                    catch (Exception ex) { Diag.Log("ec", "Reopening the EC failed", ex); }
+                    Diag.Log("ec", reopened ? "EC reopened after a late read" : "EC not reopened: " + _ec.UnavailableReason);
+                }
                 _lastFullTickMs = now;
             }
 
@@ -1152,6 +1159,9 @@ public sealed class SensorService : IDisposable
                 Name = sensor.Name.Trim(),
                 Category = category,
                 Quantity = quantity,
+                // Drive ids only carry the drive number, and Windows gives the number of a removed
+                // drive to the next one. The model keeps their histories apart.
+                MeasurementKey = hw.HardwareType == HardwareType.Storage ? hw.Name.Trim() : "",
             });
             entries.Add(new SensorEntry(sensor, hw, id));
         }

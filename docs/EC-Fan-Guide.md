@@ -32,6 +32,8 @@ ACPI DSDT 將 `0xB0`、`0xB1` 分別命名為 `RPM1`、`RPM2`。實機唯讀取�
 dotnet run --project tools\SensorDump\SensorDump.csproj -c Release -- --report
 ```
 
+輸出的「Fan」區段應有「CPU Fan」。未以系統管理員身分執行時，數值會顯示為「—」。
+
 ## 支援其他機型
 
 開發者可先掃描 ACPI EC 欄位，再以閒置／負載／冷卻三階段進行唯讀取樣：

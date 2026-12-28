@@ -302,16 +302,21 @@ public static class IconRenderer
     }
 
     /// <summary>
-    /// Shell small-icon edge at the current system DPI. Fallback chain:
-    /// GetSystemMetricsForDpi(GetDpiForSystem()) → GetSystemMetrics → 16 scaled by DPI → 16.
+    /// Shell small-icon edge at the taskbar's DPI. Fallback chain:
+    /// GetSystemMetricsForDpi(taskbar or system DPI) → GetSystemMetrics → 16 scaled by DPI → 16.
     /// </summary>
     private static int ComputeCanvasSize()
     {
         uint dpi = 96;
         try
         {
-            uint systemDpi = GetDpiForSystem(); // user32, Win10 1607+
-            if (systemDpi > 0) dpi = systemDpi;
+            // The system DPI stays what it was when the user signed in, so it cannot tell that the
+            // display scale changed. The taskbar shows the icons and always has the current value.
+            // It does not exist yet during sign-in, or while Explorer restarts.
+            IntPtr taskbar = FindWindow("Shell_TrayWnd", null);
+            uint shellDpi = taskbar != IntPtr.Zero ? GetDpiForWindow(taskbar) : 0; // user32, Win10 1607+
+            if (shellDpi == 0) shellDpi = GetDpiForSystem();
+            if (shellDpi > 0) dpi = shellDpi;
             int cx = GetSystemMetricsForDpi(SmCxSmIcon, dpi);
             int cy = GetSystemMetricsForDpi(SmCySmIcon, dpi);
             if (cx > 0 && cy > 0) return Math.Max(cx, cy);
@@ -462,6 +467,12 @@ public static class IconRenderer
         _badgePath = path;
         return path;
     }
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern IntPtr FindWindow(string className, string? windowName);
+
+    [DllImport("user32.dll")]
+    private static extern uint GetDpiForWindow(IntPtr window);
 
     [DllImport("user32.dll")]
     private static extern uint GetDpiForSystem();

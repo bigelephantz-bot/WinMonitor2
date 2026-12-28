@@ -118,6 +118,7 @@ internal static class DiagnosticBundleTests
             pawnIoVersion: new Version(2, 2, 0),
             sessionHistoryBytes: 4096,
             sessionHistoryTruncated: true,
+            sessionHistoryFaulted: true,
             diagnosticLogPath: scope.LogPath);
 
         string bundlePath = Path.Combine(scope.Directory, "support.zip");
@@ -145,6 +146,8 @@ internal static class DiagnosticBundleTests
         JsonNode cpu = capabilities.Single(entry => entry!["category"]!.GetValue<string>() == "Cpu")!;
         Check.Equal(1, storage["reportingCount"]!.GetValue<int>(), "A sensor with a reading should count as reporting.");
         Check.Equal(0, cpu["reportingCount"]!.GetValue<int>(), "A sensor without a reading must not count as reporting.");
+        Check.True(summaryNode["diagnostics"]!["sessionHistoryFaulted"]!.GetValue<bool>(),
+            "Support should see that part of the history could not be written.");
         Check.Equal("IOException: failed at <path>",
             summaryNode["diagnostics"]!["failureReason"]!.GetValue<string>(),
             "Failure reasons should remain useful after path redaction.");
@@ -383,7 +386,7 @@ internal static class DiagnosticBundleTests
         SensorHealthSnapshot health = default, AppConfig? config = null)
         => DiagnosticBundleExporter.Capture(config ?? new AppConfig(), descriptors ?? Array.Empty<SensorDescriptor>(),
             _ => null, health, isElevated: false, cpuTelemetryAvailable: false, pawnIoDetected: false,
-            pawnIoVersion: null, sessionHistoryBytes: 0, sessionHistoryTruncated: false,
+            pawnIoVersion: null, sessionHistoryBytes: 0, sessionHistoryTruncated: false, sessionHistoryFaulted: false,
             diagnosticLogPath: scope.LogPath);
 
     private static SensorDescriptor Sensor(string id, string hardware, string name, string displayName) => new()
