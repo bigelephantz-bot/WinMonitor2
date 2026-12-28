@@ -866,7 +866,8 @@ public sealed class MainForm : Form
         var historyIds = new string[_chartSources.Count];
         for (int i = 0; i < historyIds.Length; i++) historyIds[i] = _chartSources[i].Id;
         _ctx.Stats.ArmHistories(historyIds);
-        _chart.SetSources(_chartSources, _displayHistoryProvider, _ctx.Config.ChartMinutes);
+        _chart.SetSources(_chartSources, _displayHistoryProvider, _ctx.Config.ChartMinutes,
+            SensorService.SlowestCadence(_ctx.Config));
     }
 
     private ChartSeriesSource MakeChartSource(SensorDescriptor d, Color color)

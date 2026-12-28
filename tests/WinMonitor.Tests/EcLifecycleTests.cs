@@ -168,6 +168,47 @@ internal static class EcLifecycleTests
         slow.Release.Set();
         Check.True(SpinWait.SpinUntil(() => late.CanReopen, TimeSpan.FromSeconds(10)),
             "Once the call is back, polling should be allowed to open a new session.");
+
+        // Opening that session can meet the same busy CPU. The driver is not touched here, because the
+        // request is withdrawn before it starts. Without the driver library there is nothing to open.
+        using var stillBusy = new ManualResetEventSlim(false);
+        using var opening = new EmbeddedController(new FakePortAccess(blockRead: false), new Mutex(false), readGateTimeoutMs: 50);
+        opening.Reset();
+        typeof(EmbeddedController).GetField("_gate", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .SetValue(opening, new NativeCallGate("StarvedOpen", stillBusy.Wait));
+        Check.True(!opening.Initialize(), "A session cannot be open before the request ran.");
+        if (opening.UnavailableReason is not ("pawnio_missing" or "module_missing"))
+            Check.True(opening.CanReopen, "An open that got no processor time should be tried again, reason: " + opening.UnavailableReason);
+        stillBusy.Set();
+    }
+
+    /// <summary>Nobody rescans the hardware after a busy moment, so polling has to reopen the EC itself.</summary>
+    public static void PollingReopensTheEc()
+    {
+        const BindingFlags members = BindingFlags.Instance | BindingFlags.NonPublic;
+        using var service = new SensorService(() => new AppConfig());
+        var slow = new FakePortAccess(blockRead: true);
+        using var controller = new EmbeddedController(slow, new Mutex(false), readGateTimeoutMs: 50);
+        controller.ReadRegisters(new[] { 0xB0 }, out _, budgetMs: 30_000);
+        slow.Release.Set();
+        Check.True(SpinWait.SpinUntil(() => controller.CanReopen, TimeSpan.FromSeconds(10)), "The late read should be back.");
+
+        // The attempt itself is held back as well, so that this check never opens the real driver.
+        using var held = new ManualResetEventSlim(false);
+        typeof(EmbeddedController).GetField("_gate", members)!.SetValue(controller, new NativeCallGate("HeldOpen", held.Wait));
+        typeof(SensorService).GetField("_ec", members)!.SetValue(service, controller);
+        typeof(SensorService).GetField("_intelThermalStatusInitializationAttempted", members)!.SetValue(service, true);
+        FieldInfo next = typeof(SensorService).GetField("_nextEcReopenMs", members)!;
+        FieldInfo startup = typeof(SensorService).GetField("_skipNextUpdate", members)!;
+        MethodInfo poll = typeof(SensorService).GetMethod("Poll", members)!;
+
+        startup.SetValue(service, true);
+        poll.Invoke(service, null);
+        Check.True(controller.UnavailableReason == "ec_wedged", "The startup tick runs on the UI thread and must not wait for the EC.");
+        poll.Invoke(service, null);
+        Check.True(controller.UnavailableReason != "ec_wedged", "The next full sweep should try to open a new session.");
+        Check.True((long)next.GetValue(service)! > Environment.TickCount64 + 20_000, "Attempts can block, so they need some distance.");
+        held.Set();
     }
 
     private static bool IsRetained(object instance)

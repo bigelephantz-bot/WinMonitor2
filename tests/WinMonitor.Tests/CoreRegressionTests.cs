@@ -30,6 +30,7 @@ var tests = new (string Name, Action Run)[]
     (nameof(LoggingCompletenessTests), LoggingCompletenessTests),
     (nameof(LoggingWaitsForDisplayNamesTests), LoggingWaitsForDisplayNamesTests),
     (nameof(PublishPreservesPortableStateTests), PublishPreservesPortableStateTests),
+    (nameof(AuditedCallSitesTests), AuditedCallSitesTests),
     (nameof(PollThreadLifetimeTests), PollThreadLifetimeTests),
     (nameof(TrayLatestValuePruneTests), TrayLatestValuePruneTests),
     (nameof(TraySparklineTests.UnchangedSamplesAdvance), TraySparklineTests.UnchangedSamplesAdvance),
@@ -50,6 +51,7 @@ var tests = new (string Name, Action Run)[]
     (nameof(EcLifecycleTests.TimeoutResetLateCompletion), EcLifecycleTests.TimeoutResetLateCompletion),
     (nameof(EcLifecycleTests.CompletedReadAndDispose), EcLifecycleTests.CompletedReadAndDispose),
     (nameof(EcLifecycleTests.LateReadsAreNotFatal), EcLifecycleTests.LateReadsAreNotFatal),
+    (nameof(EcLifecycleTests.PollingReopensTheEc), EcLifecycleTests.PollingReopensTheEc),
     (nameof(ChartWindowTests), ChartWindowTests.Run),
     (nameof(ChartWindowTests.GapsAreNotBridged), ChartWindowTests.GapsAreNotBridged),
     (nameof(AppLifecycleTests.EcSettingsPublication), AppLifecycleTests.EcSettingsPublication),
@@ -91,12 +93,19 @@ var tests = new (string Name, Action Run)[]
     ("PowerLimit" + nameof(PowerLimitTests.WindowsCountersAreReadable), PowerLimitTests.WindowsCountersAreReadable),
 };
 
+// An exception while a control paints does not reach the check that caused it: WinForms catches it and
+// shows a dialog, which would stop an unattended run forever.
+Exception? windowError = null;
+Application.ThreadException += (_, e) => windowError ??= e.Exception;
+
 int failures = 0;
 foreach ((string name, Action run) in tests)
 {
     try
     {
+        windowError = null;
         run();
+        if (windowError is not null) throw windowError;
         Console.WriteLine($"PASS {name}");
     }
     catch (Exception ex)
@@ -495,6 +504,43 @@ static void LoggingWaitsForDisplayNamesTests()
     {
         Id = id, HardwareName = "CPU", Name = name, Category = SensorCategory.Cpu, Quantity = SensorQuantity.Temperature,
     };
+}
+
+/// <summary>
+/// Some fixes are a single call in code that needs windows, a tray icon or the driver, so this harness
+/// cannot run it. These calls were missing or wrong once; a check on the source keeps them.
+/// </summary>
+static void AuditedCallSitesTests()
+{
+    static string Body(string file, string from, string to)
+    {
+        string source = ReadRepositoryFile(file).Replace("\r\n", "\n");
+        int start = source.IndexOf(from, StringComparison.Ordinal);
+        int end = start < 0 ? -1 : source.IndexOf(to, start + from.Length, StringComparison.Ordinal);
+        Check.True(end > start && start >= 0, "The checked code moved: " + from + " in " + file);
+        return source[start..end];
+    }
+    static int Count(string text, string part) => text.Split(part).Length - 1;
+
+    string closing = Body("src/WinMonitor/UI/MainForm.cs", "void OnFormClosing(", "void RestoreWindowBounds(");
+    Check.True(Count(closing, "_ctx.ExitApp()") == 2 && Count(closing, "!_ctx.ExitApp()") == 2 && Count(closing, "e.Cancel = true") == 2,
+        "Declining the exit question must keep the main window open.");
+
+    string profiles = ReadRepositoryFile("src/WinMonitor/UI/SettingsForm.Profiles.cs");
+    foreach (string call in new[] { "_draft.AddProfile(Profile.CreateDefault", "_draft.AddProfile(src.Clone", "_draft.RenameProfile(", "_draft.RemoveProfile(" })
+        Check.True(profiles.Contains(call, StringComparison.Ordinal), "The draft has to know about this change of a profile: " + call);
+    Check.True(!profiles.Contains("Config.Profiles.Add(", StringComparison.Ordinal)
+               && !profiles.Contains("Config.Profiles.Remove(", StringComparison.Ordinal), "Profiles must not be changed behind the draft's back.");
+
+    Check.True(Body("src/WinMonitor/UI/MainForm.cs", "void ExportTimeSeriesCsv(", "string CsvFilter(").Contains("main.export_faulted", StringComparison.Ordinal)
+               && ReadRepositoryFile("src/WinMonitor/UI/SettingsForm.Diagnostics.cs").Contains("set.diag.history_faulted", StringComparison.Ordinal),
+        "A history that could not be written must be reported to the user.");
+    Check.True(Body("src/WinMonitor/Tray/IconRenderer.cs", "int ComputeCanvasSize()", "int fx =").Contains("GetDpiForWindow(taskbar)", StringComparison.Ordinal),
+        "The system DPI does not notice a scale change, so the icons have to follow the taskbar.");
+    Check.True(Body("src/WinMonitor/Program.cs", "class SyncWindow", "void WndProc(").Contains("ChangeWindowMessageFilterEx(Handle, (uint)WmTaskbarCreated", StringComparison.Ordinal),
+        "An elevated window only receives Explorer's messages that it allows.");
+    Check.True(ReadRepositoryFile("tools/SensorDump/Program.cs").Contains("KnownEcProfiles.ApplyOnce(config.Ec)", StringComparison.Ordinal),
+        "The fan guide checks the built-in fan mapping with SensorDump.");
 }
 
 /// <summary>Republishing the portable build replaces its folder, and the log beside the exe is user data.</summary>

@@ -106,6 +106,7 @@ public sealed class SensorService : IDisposable
     // list. Start and RefreshEcSensors publish a deep copy.
     private volatile EcSensorDef[] _ecConfigSnapshot = Array.Empty<EcSensorDef>();
     private EcSensorSampler? _ecSampler; // replaced under _sync; used only by the poll thread
+    private long _nextEcReopenMs;        // TickCount64; poll thread only
     private volatile bool _descriptorRebuildRequested;               // EC config edited -> rebuild descriptors only
 
     private volatile IReadOnlyList<SensorDescriptor> _descriptors = Array.Empty<SensorDescriptor>();
@@ -261,6 +262,16 @@ public sealed class SensorService : IDisposable
         if (clamped == Volatile.Read(ref _intervalMs)) return;
         Volatile.Write(ref _intervalMs, clamped);
         try { _wakeEvent.Set(); } catch (ObjectDisposedException) { }
+    }
+
+    /// <summary>
+    /// The longest regular time between two readings of one sensor with these settings: an EC sensor,
+    /// which is read on every Nth tick only, while the computer runs on battery.
+    /// </summary>
+    internal static TimeSpan SlowestCadence(AppConfig config)
+    {
+        long tick = config.PollIntervalMs * (config.BatteryAdaptivePolling ? Math.Max(1L, config.BatteryPollMultiplier) : 1L);
+        return TimeSpan.FromMilliseconds(Math.Clamp(tick, MinIntervalMs, MaxIntervalMs) * Math.Max(1, config.EcReadEveryNTicks));
     }
 
     /// <summary>
@@ -548,12 +559,16 @@ public sealed class SensorService : IDisposable
             if (full)
             {
                 RefreshWmiZones(allZones);
-                if (_ec.CanReopen)
+                // An attempt can block for seconds while the CPU is still busy. So not on the startup
+                // tick, which runs on the UI thread, and not on every tick although each one is a full
+                // sweep while a window is open.
+                if (!skipUpdate && _ec.CanReopen && now >= _nextEcReopenMs)
                 {
                     bool reopened = false;
                     try { reopened = _ec.Initialize(); }
                     catch (Exception ex) { Diag.Log("ec", "Reopening the EC failed", ex); }
-                    Diag.Log("ec", reopened ? "EC reopened after a late read" : "EC not reopened: " + _ec.UnavailableReason);
+                    _nextEcReopenMs = Environment.TickCount64 + FullRefreshMs;
+                    Diag.Log("ec", reopened ? "EC reopened after a late call" : "EC not reopened: " + _ec.UnavailableReason);
                 }
                 _lastFullTickMs = now;
             }

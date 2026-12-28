@@ -171,6 +171,7 @@ internal static class AppLifecycleTests
 
         var live = new AppConfig { ActiveProfile = "Work", Profiles = new() { WithIcon("Work", "A"), WithIcon("Home", "X") } };
         var transaction = new SettingsDraft(live);
+        Profile Named(string name) => transaction.Draft.Profiles.Single(p => p.Name == name);
         transaction.RenameProfile(transaction.Draft.Profiles[0], "Daily");
         live.Profiles[0].TrayIcons.Add(new TrayIconConfig { SensorIds = new List<string> { "B" } });
         Check.Equal("Daily: Daily[A+B], Home[X]", Describe(transaction.BuildMergedConfig(live)),
@@ -186,8 +187,8 @@ internal static class AppLifecycleTests
         // The old name goes to a new profile, and the name of a deleted profile to a renamed one.
         transaction.Reset(live);
         transaction.RenameProfile(transaction.Draft.Profiles[0], "Daily");
-        transaction.Draft.Profiles.Add(WithIcon("Work", "N"));
-        transaction.Draft.Profiles.RemoveAll(p => p.Name == "Home");
+        transaction.AddProfile(WithIcon("Work", "N"));
+        transaction.RemoveProfile(Named("Home"));
         transaction.RenameProfile(transaction.Draft.Profiles[0], "Home");
         transaction.Draft.ActiveProfile = "Work";
         live.Profiles[0].TrayIcons.Add(new TrayIconConfig { SensorIds = new List<string> { "D" } });
@@ -195,7 +196,44 @@ internal static class AppLifecycleTests
         Check.Equal("Work: Home[A+B+C+D], Work[N]", Describe(transaction.BuildMergedConfig(live)),
             "Reused names must not mix up the profiles: D was added to the renamed one, Y to the deleted one.");
 
-        transaction.Reset(live);
+        // Names that wander between profiles, are deleted and given out again.
+        void Sequence(string expected, string why, Action edit)
+        {
+            live = new AppConfig { ActiveProfile = "Work", Profiles = new() { WithIcon("Work", "A"), WithIcon("Home", "X") } };
+            transaction = new SettingsDraft(live);
+            edit();
+            live.Profiles[0].TrayIcons.Add(new TrayIconConfig { SensorIds = new List<string> { "W" } });
+            live.Profiles[1].TrayIcons.Add(new TrayIconConfig { SensorIds = new List<string> { "H" } });
+            transaction.Draft.ActiveProfile = live.ActiveProfile = "";
+            Check.Equal(expected, Describe(transaction.BuildMergedConfig(live)).TrimStart(':', ' '), why);
+        }
+        Sequence("Home[X+H]", "A profile that got its own name back must be recognised.", () =>
+        {
+            transaction.RenameProfile(Named("Home"), "Tmp");
+            transaction.RenameProfile(Named("Work"), "Home");
+            transaction.RemoveProfile(Named("Home"));
+            transaction.RenameProfile(Named("Tmp"), "Home");
+        });
+        Sequence("Home[X+H], Daily[N]", "A new profile must not inherit from a deleted one of the same name.", () =>
+        {
+            transaction.RenameProfile(Named("Work"), "Daily");
+            transaction.RemoveProfile(Named("Daily"));
+            transaction.AddProfile(WithIcon("Daily", "N"));
+        });
+        Sequence("Home[X+H], Other[N]", "Nor from a saved one whose name it had for a while.", () =>
+        {
+            transaction.RemoveProfile(Named("Work"));
+            transaction.AddProfile(WithIcon("Work", "N"));
+            transaction.RenameProfile(Named("Work"), "Other");
+        });
+        Sequence("Home[A+W], Work[X+H]", "Two profiles can swap their names.", () =>
+        {
+            transaction.RenameProfile(Named("Work"), "Tmp");
+            transaction.RenameProfile(Named("Home"), "Work");
+            transaction.RenameProfile(Named("Tmp"), "Home");
+        });
+
+        transaction = new SettingsDraft(live);
         transaction.RenameProfile(transaction.Draft.Profiles[0], "Daily");
         transaction.RenameProfile(transaction.Draft.Profiles[0], "Work");
         Check.Equal(JsonSerializer.Serialize(live), JsonSerializer.Serialize(transaction.BuildMergedConfig(live)),

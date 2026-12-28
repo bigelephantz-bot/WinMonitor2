@@ -60,9 +60,10 @@ public sealed class NativeCallGate : IDisposable
     /// <summary>
     /// Runs <paramref name="work"/> on the gate's thread and waits up to <paramref name="timeoutMs"/>.
     /// Returns false if the call did not finish in time. If the gate is <see cref="Wedged"/> then,
-    /// the delegate is still running and nothing it touched may be released; otherwise it never
-    /// started. Exceptions thrown by the delegate are swallowed; report failure through the
-    /// delegate's own state, not by throwing.
+    /// the delegate is still running and nothing it touched may be released. Otherwise nothing is in
+    /// use: usually it never started, but it may also have run and returned a moment too late.
+    /// Exceptions thrown by the delegate are swallowed; report failure through the delegate's own
+    /// state, not by throwing.
     /// </summary>
     public bool TryRun(Action work, int timeoutMs)
     {

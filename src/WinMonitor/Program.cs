@@ -909,6 +909,7 @@ public sealed class SyncWindow : Form
 {
     private static readonly int WmTaskbarCreated = RegisterWindowMessage("TaskbarCreated");
     private const int WmHotkey = 0x0312;
+    private const uint MsgFilterAllow = 1;
     private const int HotkeyId = 0x574D; // 'WM'
 
     public event Action? TaskbarRestarted;
@@ -927,6 +928,14 @@ public sealed class SyncWindow : Form
         Opacity = 0;
         // Force native handle creation so BeginInvoke works before/without ever showing.
         _ = Handle;
+    }
+
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        // WinMonitor normally runs elevated and Explorer does not. Windows drops its messages to
+        // such a window unless each one is allowed.
+        ChangeWindowMessageFilterEx(Handle, (uint)WmTaskbarCreated, MsgFilterAllow, IntPtr.Zero);
     }
 
     protected override void SetVisibleCore(bool value) => base.SetVisibleCore(false);
@@ -958,6 +967,10 @@ public sealed class SyncWindow : Form
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     private static extern int RegisterWindowMessage(string message);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool ChangeWindowMessageFilterEx(IntPtr hWnd, uint message, uint action, IntPtr result);
 
     [DllImport("user32.dll")]
     private static extern bool RegisterHotKey(IntPtr hWnd, int id, int fsModifiers, int vk);

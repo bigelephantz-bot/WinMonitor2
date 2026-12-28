@@ -11,7 +11,7 @@ namespace WinMonitor.Tray;
 /// ownership of that HICON, so every icon obtained from <see cref="RenderText"/> MUST be
 /// returned through <see cref="ReleaseIcon"/> or the GDI handle leaks (the wrapper's
 /// Dispose alone is not enough).
-/// The canvas matches the shell's actual small-icon size at the current system DPI
+/// The canvas matches the shell's actual small-icon size at the taskbar's DPI
 /// (SM_CXSMICON/SM_CYSMICON — 16x16 at 100% scaling, 24x24 at 150%), so the taskbar shows our
 /// pixels 1:1; rendering 32x32 and letting the shell resample down was one source of blur.
 /// The size is cached rather than queried per render, and <see cref="RefreshMetrics"/> drops it

@@ -124,7 +124,7 @@ public sealed partial class SettingsForm
     {
         string? name = PromptForName(Loc.T("set.prof.add"), "");
         if (!IsValidNewProfileName(name)) return;
-        Config.Profiles.Add(Profile.CreateDefault(name!));
+        _draft.AddProfile(Profile.CreateDefault(name!));
         LoadProfilesTab();
         _lstProfiles.SelectedIndex = _lstProfiles.Items.Count - 1;
     }
@@ -135,7 +135,7 @@ public sealed partial class SettingsForm
         if (src is null) return;
         string? name = PromptForName(Loc.T("set.prof.clone"), src.Name);
         if (!IsValidNewProfileName(name)) return;
-        Config.Profiles.Add(src.Clone(name!.Trim()));
+        _draft.AddProfile(src.Clone(name!.Trim()));
         LoadProfilesTab();
         _lstProfiles.SelectedIndex = _lstProfiles.Items.Count - 1;
     }
@@ -160,7 +160,7 @@ public sealed partial class SettingsForm
         if (MessageBox.Show(this, Loc.F("set.prof.delete_confirm", p.Name), Loc.T("set.prof.delete"),
                 MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) return;
         bool wasActive = Config.ActiveProfile == p.Name;
-        Config.Profiles.Remove(p);
+        _draft.RemoveProfile(p);
         if (wasActive && Config.Profiles.Count > 0)
             Config.ActiveProfile = Config.Profiles[0].Name;
         LoadProfilesTab();

@@ -15,8 +15,9 @@ public sealed class SettingsDraft
     private static readonly JsonNode EmptyOverride = JsonSerializer.SerializeToNode(new SensorOverride())!;
 
     private string _baselineJson;
-    // Profiles renamed in this draft: new name -> name in the saved configuration.
-    private readonly Dictionary<string, string> _renamedProfiles = new(StringComparer.Ordinal);
+    // Draft profiles that the saved configuration knows under another name, or not at all (null).
+    // Every other profile of the draft is the saved one with the same name.
+    private readonly Dictionary<string, string?> _savedNames = new(StringComparer.Ordinal);
     public AppConfig Draft { get; private set; }
 
     public SettingsDraft(AppConfig live)
@@ -40,33 +41,41 @@ public sealed class SettingsDraft
     public void Reset(AppConfig live)
     {
         _baselineJson = JsonSerializer.Serialize(live);
-        _renamedProfiles.Clear();
+        _savedNames.Clear();
         Draft = Deserialize(_baselineJson);
     }
 
     public void RestoreDefaults()
     {
-        _renamedProfiles.Clear();
+        _savedNames.Clear();
         Draft = new AppConfig();
         // The fan mapping of a known machine is one of its defaults. ConfigStore.Load adds it under
         // the same condition; without it here the fan would be gone until the next start.
         if (!ConfigStore.IsLoadedFromNewerSchema) KnownEcProfiles.ApplyOnce(Draft.Ec);
     }
 
-    /// <summary>
-    /// Renames a profile of the draft and remembers which saved profile it is. Profiles merge by
-    /// name, so an unknown new name would lose whatever the main window changes in that profile
-    /// while the dialog is open.
-    /// </summary>
+    // Profiles merge by name. The next three methods keep track of which saved profile a draft profile
+    // is, because names are changed and used again: without that, a renamed profile would lose what
+    // the main window changes in it meanwhile, and a new one could inherit the changes of another.
+
+    public void AddProfile(Profile profile)
+    {
+        Draft.Profiles.Add(profile);
+        _savedNames[profile.Name] = null;
+    }
+
+    public void RemoveProfile(Profile profile)
+    {
+        Draft.Profiles.Remove(profile);
+        _savedNames.Remove(profile.Name);
+    }
+
     public void RenameProfile(Profile profile, string newName)
     {
-        string savedName = _renamedProfiles.Remove(profile.Name, out string? original) ? original : profile.Name;
+        if (!_savedNames.Remove(profile.Name, out string? savedName)) savedName = profile.Name;
         if (Draft.ActiveProfile == profile.Name) Draft.ActiveProfile = newName;
         profile.Name = newName;
-        // A saved name that another profile already stands for was given to a new profile here.
-        if (savedName != newName && !_renamedProfiles.ContainsValue(savedName)
-            && Deserialize(_baselineJson).Profiles.Exists(p => p.Name == savedName))
-            _renamedProfiles[newName] = savedName;
+        if (savedName != newName) _savedNames[newName] = savedName;
     }
 
     private AppConfig? MergeWith(JsonNode? live)
@@ -79,12 +88,12 @@ public sealed class SettingsDraft
     /// </summary>
     private JsonNode? WithDraftNames(JsonNode? config)
     {
-        if (_renamedProfiles.Count == 0 || config is not JsonObject root) return config;
+        if (_savedNames.Count == 0 || config is not JsonObject root) return config;
 
         string? DraftName(JsonNode? savedName)
         {
-            string? name = savedName?.GetValue<string>();
-            foreach (var pair in _renamedProfiles)
+            if (savedName?.GetValue<string>() is not { } name) return null;
+            foreach (var pair in _savedNames)
                 if (string.Equals(pair.Value, name, StringComparison.Ordinal)) return pair.Key;
             return null;
         }
@@ -97,8 +106,8 @@ public sealed class SettingsDraft
             if (profiles[i] is not JsonObject profile) continue;
             JsonNode? name = profile[nameof(Profile.Name)];
             if (DraftName(name) is { } draftName) profile[nameof(Profile.Name)] = draftName;
-            // The draft deleted this one and gave its name to another profile.
-            else if (name is not null && _renamedProfiles.ContainsKey(name.GetValue<string>())) profiles.RemoveAt(i);
+            // The draft deleted this one and uses its name for another profile.
+            else if (name is not null && _savedNames.ContainsKey(name.GetValue<string>())) profiles.RemoveAt(i);
         }
         return root;
     }

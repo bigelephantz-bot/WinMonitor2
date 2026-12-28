@@ -45,9 +45,10 @@ public sealed class ChartControl : Control
     private const float HitTolerance = 7f;
 
     // Neighbouring readings further apart than this are not connected: nothing was measured in
-    // between, usually because the computer slept. The slowest normal cadence stays below it (an EC
-    // sensor read on every tenth tick on battery, 100 seconds).
-    private const long MaxLineGapTicks = 2 * TimeSpan.TicksPerMinute;
+    // between, usually because the computer slept. Raised in SetSources if the configured cadence is
+    // slow enough to come near it.
+    private const long MinLineGapTicks = 2 * TimeSpan.TicksPerMinute;
+    private long _maxLineGapTicks = MinLineGapTicks;
     private static readonly PointF LineBreak = new(float.NaN, float.NaN);
     private static bool IsLineBreak(PointF point) => float.IsNaN(point.X);
 
@@ -111,10 +112,12 @@ public sealed class ChartControl : Control
     }
 
     /// <summary>Replaces the plotted series and rebuilds the quantity-pane layout.</summary>
+    /// <param name="slowestCadence">Longest regular time between two readings of one sensor.</param>
     public void SetSources(IReadOnlyList<ChartSeriesSource> sources,
                            ChartHistoryWindowProvider historyProvider,
-                           int windowMinutes)
+                           int windowMinutes, TimeSpan slowestCadence = default)
     {
+        _maxLineGapTicks = Math.Max(MinLineGapTicks, slowestCadence.Ticks * 3 / 2);
         _hoverTip.Hide(this);
         _hoverSeries = -1;
         _sources.Clear();
@@ -315,10 +318,10 @@ public sealed class ChartControl : Control
 
         int maxPoints = Math.Max(2, plot.Width * 2);
         int stride = visible > maxPoints ? (visible + maxPoints - 1) / maxPoints : 1;
-        // One boundary point preserves the entering segment, one extra slot retains the newest
-        // sample when stride reduction does not land on it exactly, and every gap takes a slot. The
-        // window has room for at most one gap per MaxLineGapTicks.
-        int capacity = (visible + stride - 1) / stride + 2 + (int)(windowSeconds * TimeSpan.TicksPerSecond / MaxLineGapTicks) + 1;
+        // One boundary point preserves the entering segment and one extra slot retains the newest
+        // sample when stride reduction does not land on it exactly. Any of these points can have a
+        // line break in front of it, hence twice the room.
+        int capacity = 2 * ((visible + stride - 1) / stride + 2);
         PointF[] points = GetPointBuffer(seriesIndex, capacity);
         int count = 0;
 
@@ -339,7 +342,7 @@ public sealed class ChartControl : Control
             TimedValue sample = history[i];
             if (!float.IsFinite(sample.Value))
                 continue;
-            if (previousTicks != 0 && sample.Utc.Ticks - previousTicks > MaxLineGapTicks)
+            if (previousTicks != 0 && sample.Utc.Ticks - previousTicks > _maxLineGapTicks)
                 gap = true;
             previousTicks = sample.Utc.Ticks;
             if ((i - firstVisible) % stride != 0 && i != historyCount - 1)
@@ -386,7 +389,9 @@ public sealed class ChartControl : Control
         for (int i = 0; i < count; i++)
         {
             bool isLast = i == count - 1;
-            if (IsLineBreak(points[i]) || (!isLast && points[i].X - lastX < 28f))
+            // Without a line on either side the marker is all there is to see of a reading.
+            bool alone = (i == 0 || IsLineBreak(points[i - 1])) && (isLast || IsLineBreak(points[i + 1]));
+            if (IsLineBreak(points[i]) || (!isLast && !alone && points[i].X - lastX < 28f))
                 continue;
             DrawMarker(g, points[i].X, points[i].Y, color, shape);
             lastX = points[i].X;
@@ -573,12 +578,12 @@ public sealed class ChartControl : Control
         return firstVisible;
     }
 
-    private static bool TryBoundaryValue(TimedValue before, TimedValue after, DateTime start,
+    private bool TryBoundaryValue(TimedValue before, TimedValue after, DateTime start,
                                          out float value)
     {
         value = 0f;
         long span = after.Utc.Ticks - before.Utc.Ticks;
-        if (span <= 0 || span > MaxLineGapTicks || !float.IsFinite(before.Value) || !float.IsFinite(after.Value))
+        if (span <= 0 || span > _maxLineGapTicks || !float.IsFinite(before.Value) || !float.IsFinite(after.Value))
             return false;
         double fraction = (double)(start.Ticks - before.Utc.Ticks) / span;
         value = (float)(before.Value + ((double)after.Value - before.Value) * fraction);
