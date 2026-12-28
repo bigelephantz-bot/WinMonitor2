@@ -204,7 +204,7 @@ public static class DiagnosticBundleExporter
                     "raw configuration and crash logs",
                     "sensor identifiers, sensor names and hardware names",
                     "profile names, user labels, window positions and sound paths",
-                    "CSV history and live sensor values",
+                    "CSV history and live sensor values, except those logged with a suspected power-supply limit",
                     "the sensor and foreground application behind each thermal event",
                 },
                 Redacted: new[]
@@ -242,6 +242,7 @@ public static class DiagnosticBundleExporter
                 BackgroundLoggingRetentionDays: config.Logging.RetentionDays,
                 CpuThrottleIndicatorEnabled: config.ThrottleIndicatorEnabled,
                 CpuThrottleSustainSeconds: config.ThrottleSustainSeconds,
+                PowerLimitDetectionEnabled: config.PowerLimitDetectionEnabled,
                 EcMonitoringEnabled: config.Ec.Enabled,
                 EnabledEcSensorCount: enabledEcSensorCount,
                 ProfileCount: config.Profiles.Count,
@@ -442,10 +443,11 @@ public static class DiagnosticBundleExporter
             - Sensor capabilities aggregated by category and quantity
             - Polling health, failure reason and session-history health
             - The recent rolling diagnostic log after automatic redaction: start, stop, sleep and
-              hardware events with local times, battery health and capacity, and error text
+              hardware events with local times, battery health and capacity, error text, and the CPU
+              speed, load and power recorded with a suspected power-supply limit
 
             Excluded by design:
-            - Raw config.json, crash.log, CSV history and live sensor values
+            - Raw config.json, crash.log, CSV history and all other live sensor values
             - Sensor IDs/names, hardware names, profile names and user labels
             - Window positions, custom sound paths and other free-form setting values
             - The sensor, reading and foreground application of thermal events (only the time and
@@ -493,6 +495,7 @@ public static class DiagnosticBundleExporter
         int BackgroundLoggingRetentionDays,
         bool CpuThrottleIndicatorEnabled,
         int CpuThrottleSustainSeconds,
+        bool PowerLimitDetectionEnabled,
         bool EcMonitoringEnabled,
         int EnabledEcSensorCount,
         int ProfileCount,

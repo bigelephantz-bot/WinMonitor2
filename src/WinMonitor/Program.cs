@@ -136,6 +136,7 @@ public sealed class WinMonitorContext : ApplicationContext
     private volatile bool _exiting;
     private bool _sessionEndingHooked;
     private bool _powerModeHooked;
+    private PowerLineStatus _lastPowerLine; // touched by the power-event thread only, once hooked
     private readonly bool _enableSystemIntegration;
     private DisplayMetricsSubscription? _displayMetricsSubscription;
 
@@ -202,6 +203,7 @@ public sealed class WinMonitorContext : ApplicationContext
         Sensors.SnapshotUpdated += OnSnapshot;
         Sensors.DescriptorsChanged += OnDescriptorsChanged;
         Sensors.ThrottleStateChanged += OnThrottleStateChanged;
+        Sensors.PowerLimitChanged += OnPowerLimitChanged;
         Sensors.Start();
         PruneSuppressedStorageTemperatureLimitReferences();
         RefreshDisplayNames();
@@ -221,6 +223,7 @@ public sealed class WinMonitorContext : ApplicationContext
         // hardware/EC handle recovery). Guard against double-subscribe like SessionEnding.
         if (!_powerModeHooked)
         {
+            _lastPowerLine = SystemInformation.PowerStatus.PowerLineStatus;
             Microsoft.Win32.SystemEvents.PowerModeChanged += OnPowerModeChanged;
             _powerModeHooked = true;
         }
@@ -352,6 +355,21 @@ public sealed class WinMonitorContext : ApplicationContext
                 Loc.T("throttle.sensor"), throttling ? 1f : 0f);
             if (throttling && Config.ThrottleToast)
                 Tray.ShowToast(Loc.T("throttle.toast_title"), Loc.T("throttle.toast_body"), ToolTipIcon.Warning);
+        });
+    }
+
+    private void OnPowerLimitChanged(PowerLimitEvent e)
+    {
+        // Poll thread. Same rule as above: both ends are recorded, only the start raises a toast.
+        InvokeOnUi(() =>
+        {
+            ThermalEventLog.Record(
+                e.Started ? ThermalEventKind.PowerLimitStarted : ThermalEventKind.PowerLimitEnded,
+                Loc.T("power_limit.event"), (float)e.Performance, e.Describe());
+            if (e.Started)
+                Tray.ShowToast(Loc.T("power_limit.toast_title"),
+                    Loc.F("power_limit.toast_body", e.FrequencyGhz.ToString("0.0", CultureInfo.CurrentCulture)),
+                    ToolTipIcon.Warning);
         });
     }
 
@@ -721,7 +739,14 @@ public sealed class WinMonitorContext : ApplicationContext
     {
         // Logged unconditionally: a hard-to-reproduce post-sleep fault is only diagnosable if the
         // suspend/resume boundary itself is on record alongside the rescan that follows it.
-        Diag.Log("power", e.Mode + " (line=" + SystemInformation.PowerStatus.PowerLineStatus + ")");
+        PowerLineStatus line = SystemInformation.PowerStatus.PowerLineStatus;
+        Diag.Log("power", e.Mode + " (line=" + line + ")");
+        // StatusChange is raised for battery-level changes too; only a different line counts here.
+        if (line != _lastPowerLine)
+        {
+            _lastPowerLine = line;
+            Sensors.NotifyPowerSourceChanged();
+        }
         switch (e.Mode)
         {
             case Microsoft.Win32.PowerModes.StatusChange:

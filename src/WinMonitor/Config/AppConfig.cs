@@ -71,6 +71,11 @@ public sealed class AppConfig
     public bool ThrottleToast { get; set; } = true;
     /// <summary>Seconds the throttle condition must persist before the state flips (debounce).</summary>
     public int ThrottleSustainSeconds { get; set; } = 5;
+    /// <summary>
+    /// Warn when the CPU stays slow under load on external power and heat does not explain it.
+    /// Missing in older files, which then get the default; no schema step is needed.
+    /// </summary>
+    public bool PowerLimitDetectionEnabled { get; set; } = true;
 
     // ---- Sensors (global, shared by all profiles) ----
     /// <summary>Key = sensor Id. Rename / hide / custom thresholds.</summary>

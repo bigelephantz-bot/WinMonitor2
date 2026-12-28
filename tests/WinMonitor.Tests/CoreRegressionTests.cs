@@ -65,6 +65,15 @@ var tests = new (string Name, Action Run)[]
     (nameof(DiagnosticBundleTests.ShortUserLabelsAreRedacted), DiagnosticBundleTests.ShortUserLabelsAreRedacted),
     (nameof(DiagnosticBundleTests.OversizedLogIsCutAfterRedaction), DiagnosticBundleTests.OversizedLogIsCutAfterRedaction),
     (nameof(DiagnosticBundleTests.FailedExportPreservesDestination), DiagnosticBundleTests.FailedExportPreservesDestination),
+    ("PowerLimit" + nameof(PowerLimitTests.RecordedSlowdownIsReportedOnce), PowerLimitTests.RecordedSlowdownIsReportedOnce),
+    ("PowerLimit" + nameof(PowerLimitTests.KnownCausesAreNotReported), PowerLimitTests.KnownCausesAreNotReported),
+    ("PowerLimit" + nameof(PowerLimitTests.EvidenceStartsOverAfterAKnownCause), PowerLimitTests.EvidenceStartsOverAfterAKnownCause),
+    ("PowerLimit" + nameof(PowerLimitTests.StateHoldsUntilSpeedReturns), PowerLimitTests.StateHoldsUntilSpeedReturns),
+    ("PowerLimit" + nameof(PowerLimitTests.InterruptionsRestartTheWindow), PowerLimitTests.InterruptionsRestartTheWindow),
+    ("PowerLimit" + nameof(PowerLimitTests.MonitorFollowsSettingAndCharger), PowerLimitTests.MonitorFollowsSettingAndCharger),
+    ("PowerLimit" + nameof(PowerLimitTests.ServiceReportsAndClears), PowerLimitTests.ServiceReportsAndClears),
+    ("PowerLimit" + nameof(PowerLimitTests.EventTextAndDefaults), PowerLimitTests.EventTextAndDefaults),
+    ("PowerLimit" + nameof(PowerLimitTests.WindowsCountersAreReadable), PowerLimitTests.WindowsCountersAreReadable),
 };
 
 int failures = 0;

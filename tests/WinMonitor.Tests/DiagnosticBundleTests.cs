@@ -169,8 +169,11 @@ internal static class DiagnosticBundleTests
         using var scope = new ScopedLog();
         // The real writer, so a change to its category or wording cannot slip past the exporter.
         ThermalEventLog.Record(ThermalEventKind.ThrottleStarted, "Removed sensor label", 1f);
+        ThermalEventLog.Record(ThermalEventKind.PowerLimitStarted, "Removed sensor label", 97.5f, "0.6 GHz");
         string foreground = ThermalEventLog.Recent(1)[0].ForegroundProcess;
         ThermalEventLog.Clear();
+        string powerLimit = new PowerLimitEvent(true, 28, 75, 0.6, CpuPowerWatts: 6.1f, ChargePowerWatts: 18f).ToLogText();
+        Diag.Log("power", powerLimit);
         scope.Append("[thermal] Alert Removed sensor label 97.5 while SecretApp");
 
         // No descriptors: the sensor was renamed or unplugged after the line was written, so no
@@ -179,6 +182,9 @@ internal static class DiagnosticBundleTests
         Check.True(recent.Contains("[thermal] ThrottleStarted", StringComparison.Ordinal)
                    && recent.Contains(Stamp + "[thermal] Alert", StringComparison.Ordinal),
             "Support still needs to see that a thermal event happened, of which kind, and when.");
+        Check.True(recent.Contains("[thermal] PowerLimitStarted <withheld>", StringComparison.Ordinal)
+                   && recent.Contains("[power] " + powerLimit, StringComparison.Ordinal),
+            "The readings of a suspected power-supply limit are shared, the application in front is not.");
         AssertAbsent(recent, "Removed sensor label", "97.5", "SecretApp");
         if (foreground.Length > 0) AssertAbsent(recent, " while " + foreground);
     }
@@ -354,7 +360,7 @@ internal static class DiagnosticBundleTests
     }
 
     /// <summary>Points Diag at a scratch directory and switches it back off afterwards.</summary>
-    private sealed class ScopedLog : IDisposable
+    internal sealed class ScopedLog : IDisposable
     {
         public string Directory { get; } = Path.Combine(Path.GetTempPath(),
             "WinMonitor-bundle-test-" + Guid.NewGuid().ToString("N"));

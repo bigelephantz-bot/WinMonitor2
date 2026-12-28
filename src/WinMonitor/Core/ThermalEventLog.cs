@@ -10,6 +10,8 @@ public enum ThermalEventKind
     Alert,             // a sensor crossed its red threshold for the sustain time
     ThrottleStarted,
     ThrottleEnded,
+    PowerLimitStarted, // busy on external power but far below the base frequency, and not from heat
+    PowerLimitEnded,
 }
 
 /// <summary>One recorded thermal event. Times are UTC; formatting happens at display time.</summary>
@@ -18,11 +20,12 @@ public readonly record struct ThermalEvent(
     ThermalEventKind Kind,
     string SensorName,
     float Value,
-    string ForegroundProcess);
+    string ForegroundProcess,
+    string Detail = "");
 
 /// <summary>
-/// A bounded, in-memory history of alerts and throttle transitions, each tagged with the
-/// foreground application at the moment it happened.
+/// A bounded, in-memory history of alerts, throttle and power-limit transitions, each tagged with
+/// the foreground application at the moment it happened.
 ///
 /// Alerts were previously fire-and-forget: a toast appeared and the event was gone. That answers
 /// "it is hot now" but not "why did it get hot, and what was I running?" — which is the question
@@ -50,9 +53,10 @@ public static class ThermalEventLog
     /// Records an event, capturing the foreground process itself. Call on the UI thread: reading
     /// the foreground window from the polling thread would race the desktop's own state.
     /// </summary>
-    public static void Record(ThermalEventKind kind, string sensorName, float value)
+    /// <param name="detail">Further readings, already formatted for the event list.</param>
+    public static void Record(ThermalEventKind kind, string sensorName, float value, string detail = "")
     {
-        var entry = new ThermalEvent(DateTime.UtcNow, kind, sensorName, value, ForegroundProcessName());
+        var entry = new ThermalEvent(DateTime.UtcNow, kind, sensorName, value, ForegroundProcessName(), detail);
         lock (Gate)
         {
             if (_count < Capacity)
@@ -123,11 +127,15 @@ public static class ThermalEventLog
             {
                 ThermalEventKind.ThrottleStarted => "THROTTLE>",
                 ThermalEventKind.ThrottleEnded => "THROTTLE<",
+                ThermalEventKind.PowerLimitStarted => "POWER>",
+                ThermalEventKind.PowerLimitEnded => "POWER<",
                 _ => "ALERT",
             });
             sb.Append("  ").Append(e.SensorName);
             if (e.Kind == ThermalEventKind.Alert)
                 sb.Append(' ').Append(e.Value.ToString("0.#", CultureInfo.CurrentCulture));
+            if (e.Detail.Length > 0)
+                sb.Append("  ").Append(e.Detail);
             if (e.ForegroundProcess.Length > 0)
                 sb.Append("  [").Append(e.ForegroundProcess).Append(']');
             sb.AppendLine();

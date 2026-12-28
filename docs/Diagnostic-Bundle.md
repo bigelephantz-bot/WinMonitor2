@@ -10,7 +10,7 @@ to locate or manually edit application files.
 |---|---|
 | `README.txt` | Explains the bundle scope and privacy boundary. |
 | `summary.json` | WinMonitor/runtime versions, a non-identifying settings summary, polling health and sensor capability counts grouped by category and quantity. |
-| `recent-diagnostics.log` | The rolled and active `winmonitor.log` generations, reduced line by line as described below: start, stop, sleep and hardware events, battery health and capacity, and error text. Its times are local; `summary.json` uses UTC. |
+| `recent-diagnostics.log` | The rolled and active `winmonitor.log` generations, reduced line by line as described below: start, stop, sleep and hardware events, battery health and capacity, error text, and the CPU speed, load and power recorded with a suspected power-supply limit. Its times are local; `summary.json` uses UTC. |
 
 Sensor capabilities report only detected and currently reporting counts, such as CPU ×
 Temperature or Storage × Level. Sensor IDs, sensor names and hardware names are never written to
@@ -22,7 +22,7 @@ for removing them from diagnostic messages.
 The default bundle deliberately excludes:
 
 - raw `config.json`, `crash.log`, background CSV logs and session-history samples;
-- sensor IDs/names, hardware names, profile names, user labels and live sensor readings;
+- sensor IDs/names, hardware names, profile names, user labels and all other live sensor readings;
 - the sensor, reading and foreground application behind each thermal event;
 - window positions, custom sound paths and other free-form setting values.
 
@@ -32,7 +32,8 @@ The default bundle deliberately excludes:
 names the application that was in the foreground. The exporter therefore shares the text of a line
 only when its category is listed in `DiagnosticBundleExporter.ShareableLogCategories`. Every other
 line keeps its time and category, thermal lines also keep the kind of event (`Alert`,
-`ThrottleStarted`, `ThrottleEnded`), and lines that do not look like a log record are withheld.
+`ThrottleStarted`, `ThrottleEnded`, `PowerLimitStarted`, `PowerLimitEnded`), and lines that do not
+look like a log record are withheld.
 
 **When you add a log category, or put new data into an existing one, decide whether it may leave
 the machine before you add it to that list.** A category that is not listed stays private.
@@ -65,9 +66,10 @@ WinMonitor 可從 **設定 → 診斷 → 匯出診斷包** 產生小型 ZIP，�
 而不必請使用者尋找或手動編輯程式檔案。
 
 診斷包只包含版本與安全的設定摘要、依「類別 × 物理量」彙總的感測器偵測數量、輪詢健康狀態、
-失敗原因，以及經處理的近期 `winmonitor.log`（啟動、結束、睡眠與硬體事件、電池健康度與容量、錯誤訊息；
-時間為本機時間，`summary.json` 則使用 UTC）。它不包含原始 `config.json`、`crash.log`、CSV 歷史、
-感測器即時讀值、感測器 ID／名稱、硬體名稱、設定檔名稱、使用者標籤、視窗位置或音效路徑。
+失敗原因，以及經處理的近期 `winmonitor.log`（啟動、結束、睡眠與硬體事件、電池健康度與容量、錯誤訊息，
+以及疑似供電不足時記下的 CPU 速度、負載與功耗；時間為本機時間，`summary.json` 則使用 UTC）。它不包含
+原始 `config.json`、`crash.log`、CSV 歷史、其他感測器即時讀值、感測器 ID／名稱、硬體名稱、設定檔名稱、
+使用者標籤、視窗位置或音效路徑。
 
 **記錄內容預設不分享。** `winmonitor.log` 是寫給機器擁有者看的，例如 `[thermal]` 會記下當時的前景程式。
 因此只有列在 `DiagnosticBundleExporter.ShareableLogCategories` 的類別會保留文字；其他類別只保留時間與

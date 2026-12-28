@@ -91,6 +91,12 @@ public sealed class SensorService : IDisposable
     private bool _throttleState;              // debounced throttling state
     private long _throttleFlipSinceMs;        // TickCount64 since the raw condition disagreed with the state; 0 = agrees
 
+    // Suspected power-supply limit. Independent of the throttle sensor above, which stays off while
+    // it happens. The two power sensors are quoted in the event and never used to decide.
+    private readonly PowerLimitMonitor _powerLimit;
+    private SensorEntry? _cpuPowerSensor;     // swapped under _sync in RebuildDescriptors
+    private SensorEntry? _batteryPowerSensor;
+
     // Mutated on the polling thread only; replaced under _sync when the node arrays are rebuilt.
     private Dictionary<IHardware, int> _nodeFailures = new();
 
@@ -117,9 +123,14 @@ public sealed class SensorService : IDisposable
     /// Creates a service that reads an atomically replaceable configuration snapshot. The provider
     /// must return a fully formed <see cref="AppConfig"/> reference, never a partially edited one.
     /// </summary>
-    public SensorService(Func<AppConfig> configProvider)
+    public SensorService(Func<AppConfig> configProvider) : this(configProvider, new PowerLimitMonitor())
+    {
+    }
+
+    internal SensorService(Func<AppConfig> configProvider, PowerLimitMonitor powerLimit)
     {
         _configProvider = configProvider ?? throw new ArgumentNullException(nameof(configProvider));
+        _powerLimit = powerLimit;
         AppConfig config = _configProvider();
         _intervalMs = Math.Clamp(config.PollIntervalMs, MinIntervalMs, MaxIntervalMs);
         IsElevated = ComputeIsElevated();
@@ -155,6 +166,12 @@ public sealed class SensorService : IDisposable
 
     /// <summary>Fired when the debounced CPU throttle state flips (polling thread — consumers marshal).</summary>
     public event Action<bool>? ThrottleStateChanged;
+
+    /// <summary>
+    /// Fired when a CPU slowdown that looks like too little charger power starts or ends (polling
+    /// thread — consumers marshal). See <see cref="PowerLimitDetector"/>.
+    /// </summary>
+    internal event Action<PowerLimitEvent>? PowerLimitChanged;
 
     public bool IsElevated { get; }
 
@@ -276,6 +293,16 @@ public sealed class SensorService : IDisposable
     }
 
     /// <summary>
+    /// The charger was connected or disconnected. Runs a tick at once, so a suspected power-supply
+    /// limit ends as soon as the user unplugs, whatever the poll interval is.
+    /// </summary>
+    internal void NotifyPowerSourceChanged()
+    {
+        _powerLimit.NotifyPowerSourceChanged();
+        try { _wakeEvent.Set(); } catch (ObjectDisposedException) { }
+    }
+
+    /// <summary>
     /// Forces the next tick to sweep every hardware node, then resumes the configured smart-polling
     /// set. Background CSV logging uses this to guarantee a complete row on its own (much slower)
     /// cadence without having to disable smart polling for the whole session — the difference
@@ -381,6 +408,7 @@ public sealed class SensorService : IDisposable
         if (Interlocked.Exchange(ref _resourcesReleased, 1) != 0) return;
         try { _intelThermalStatus?.Dispose(); } catch { }
         _intelThermalStatus = null;
+        try { _powerLimit.Dispose(); } catch { }
         try { _ec.Dispose(); } catch { }
         try { _computer?.Close(); } catch { }
         _computer = null;
@@ -452,6 +480,8 @@ public sealed class SensorService : IDisposable
             EcSensorSampler? ecSampler;
             ThrottleInput[] throttleDistance;
             ThrottleInput? throttleFallback;
+            SensorEntry? cpuPower;
+            SensorEntry? batteryPower;
             lock (_sync)
             {
                 allEntries = _allEntries;
@@ -466,6 +496,8 @@ public sealed class SensorService : IDisposable
                 ecSampler = _ecSampler;
                 throttleDistance = _throttleDistanceSensors;
                 throttleFallback = _throttleFallbackSensor;
+                cpuPower = _cpuPowerSensor;
+                batteryPower = _batteryPowerSensor;
             }
 
             long now = Environment.TickCount64;
@@ -534,6 +566,18 @@ public sealed class SensorService : IDisposable
                 _throttleState = false; // silent reset so re-enabling starts clean
                 _throttleFlipSinceMs = 0;
                 if (throttleFinalClear) ThrottleStateChanged?.Invoke(false);
+            }
+
+            // Not on the startup tick: that one runs on the UI thread, and opening the performance
+            // counters takes about half a second.
+            if (!skipUpdate)
+            {
+                bool powerLimitEnabled = config.PowerLimitDetectionEnabled;
+                // Heat has to be ruled out even when the user turned the throttle sensor off.
+                bool thermalLimit = throttleEnabled
+                    ? _throttleState
+                    : powerLimitEnabled && ReadThermalLimit(throttleDistance, throttleFallback, nodeFailures, out _);
+                UpdatePowerLimit(powerLimitEnabled, thermalLimit, cpuPower, batteryPower, nodeFailures);
             }
 
             SensorEntry[] entries = full ? allEntries : activeEntries!;
@@ -614,6 +658,7 @@ public sealed class SensorService : IDisposable
     {
         int before = _descriptors.Count;
         Diag.Log("sensors", "Hardware rescan starting (descriptors=" + before + ")");
+        _powerLimit.Restart(); // resume from sleep ends up here too
 
         try { _computer?.Close(); } catch (Exception ex) { Diag.Log("sensors", "Computer.Close failed", ex); }
         _computer = null;
@@ -661,29 +706,7 @@ public sealed class SensorService : IDisposable
     private void UpdateThrottleState(long now, ThrottleInput[] distance, ThrottleInput? fallback,
                                      Dictionary<IHardware, int> nodeFailures, int sustainSeconds)
     {
-        bool directStatusAvailable = TryReadIntelThermalStatus(out bool condition);
-        if (!directStatusAvailable && distance.Length > 0)
-        {
-            float min = float.MaxValue;
-            for (int i = 0; i < distance.Length; i++)
-            {
-                // Honor the snapshot loop's node-death rule: a node stuck failing Update() feeds
-                // ghost temps, so skip its inputs. With every input dead the min stays MaxValue
-                // (→ false) and the debounce cleanly exits throttling.
-                if (nodeFailures.TryGetValue(distance[i].Owner, out int fails) && fails >= NodeFailureLimit) continue;
-                float? v = distance[i].Sensor.Value;
-                if (v is not { } d || float.IsNaN(d)) continue;
-                if (d < min) min = d;
-            }
-            condition = min <= 3f; // stays MaxValue (→ false) when nothing reported this tick
-        }
-        else if (!directStatusAvailable && fallback is { } fb
-            && !(nodeFailures.TryGetValue(fb.Owner, out int fails) && fails >= NodeFailureLimit))
-        {
-            float? v = fb.Sensor.Value;
-            condition = v is { } t && !float.IsNaN(t) && t >= 95f;
-        }
-
+        bool condition = ReadThermalLimit(distance, fallback, nodeFailures, out bool directStatusAvailable);
         if (condition == _throttleState)
         {
             _throttleFlipSinceMs = 0;
@@ -706,6 +729,71 @@ public sealed class SensorService : IDisposable
         _throttleState = condition;
         _throttleFlipSinceMs = 0;
         ThrottleStateChanged?.Invoke(condition);
+    }
+
+    /// <summary>
+    /// Whether a thermal limit applies right now: Intel's status bits when they can be read
+    /// (<paramref name="directStatusAvailable"/>), otherwise the temperature proxy.
+    /// </summary>
+    private bool ReadThermalLimit(ThrottleInput[] distance, ThrottleInput? fallback,
+                                  Dictionary<IHardware, int> nodeFailures, out bool directStatusAvailable)
+    {
+        directStatusAvailable = TryReadIntelThermalStatus(out bool condition);
+        if (!directStatusAvailable && distance.Length > 0)
+        {
+            float min = float.MaxValue;
+            for (int i = 0; i < distance.Length; i++)
+            {
+                // Honor the snapshot loop's node-death rule: a node stuck failing Update() feeds
+                // ghost temps, so skip its inputs. With every input dead the min stays MaxValue
+                // (→ false) and the debounce cleanly exits throttling.
+                if (nodeFailures.TryGetValue(distance[i].Owner, out int fails) && fails >= NodeFailureLimit) continue;
+                float? v = distance[i].Sensor.Value;
+                if (v is not { } d || float.IsNaN(d)) continue;
+                if (d < min) min = d;
+            }
+            condition = min <= 3f; // stays MaxValue (→ false) when nothing reported this tick
+        }
+        else if (!directStatusAvailable && fallback is { } fb
+            && !(nodeFailures.TryGetValue(fb.Owner, out int fails) && fails >= NodeFailureLimit))
+        {
+            float? v = fb.Sensor.Value;
+            condition = v is { } t && !float.IsNaN(t) && t >= 95f;
+        }
+        return condition;
+    }
+
+    // ---------- suspected power-supply limit ----------
+
+    private void UpdatePowerLimit(bool enabled, bool thermalLimit, SensorEntry? cpuPower,
+                                  SensorEntry? batteryPower, Dictionary<IHardware, int> nodeFailures)
+    {
+        PowerLimitTransition change = _powerLimit.Poll(enabled, thermalLimit);
+        if (change == PowerLimitTransition.None) return;
+
+        bool started = change == PowerLimitTransition.Started;
+        float? cpuWatts = ReadPower(cpuPower, nodeFailures);
+        float? chargeWatts = null;
+        // The battery is polled every 15 seconds at most. When a limit ends because the charger was
+        // just unplugged, its last reading still says "charging", so only the start quotes it.
+        if (started && ReadPower(batteryPower, nodeFailures) is { } battery)
+        {
+            // LHM reports the amount without a sign and puts the direction into the sensor's name.
+            bool draining = batteryPower!.Sensor.Name.StartsWith("Discharge", StringComparison.OrdinalIgnoreCase);
+            chargeWatts = draining ? -battery : battery;
+        }
+        var e = new PowerLimitEvent(started, _powerLimit.Performance, _powerLimit.Busy, _powerLimit.FrequencyGhz,
+            CpuPowerWatts: cpuWatts > 0f ? cpuWatts : null, // a running CPU never draws 0 W: not readable
+            ChargePowerWatts: chargeWatts);
+        Diag.Log("power", e.ToLogText() + (enabled ? "" : " (detection turned off)"));
+        PowerLimitChanged?.Invoke(e);
+    }
+
+    private static float? ReadPower(SensorEntry? entry, Dictionary<IHardware, int> nodeFailures)
+    {
+        if (entry is null) return null;
+        if (nodeFailures.TryGetValue(entry.Owner, out int fails) && fails >= NodeFailureLimit) return null;
+        return entry.Sensor.Value is { } watts && float.IsFinite(watts) ? watts : null;
     }
 
     private bool TryReadIntelThermalStatus(out bool throttling)
@@ -834,6 +922,12 @@ public sealed class SensorService : IDisposable
             }
         }
 
+        SensorEntry? cpuPower = entries.Find(e => e.Owner.HardwareType == HardwareType.Cpu
+            && e.Sensor.SensorType == SensorType.Power
+            && e.Sensor.Name.Contains("Package", StringComparison.OrdinalIgnoreCase));
+        SensorEntry? batteryPower = entries.Find(e => e.Owner.HardwareType == HardwareType.Battery
+            && e.Sensor.SensorType == SensorType.Power);
+
         if (CurrentConfig.ThrottleIndicatorEnabled && seen.Add(WellKnown.ThrottleSensorId))
         {
             descriptors.Add(new SensorDescriptor
@@ -874,6 +968,8 @@ public sealed class SensorService : IDisposable
             _ecSampler = new EcSensorSampler(_ec, ecSensors, ecRegisters);
             _throttleDistanceSensors = tjMaxDistance.ToArray();
             _throttleFallbackSensor = throttleFallback;
+            _cpuPowerSensor = cpuPower;
+            _batteryPowerSensor = batteryPower;
             // AddHardwareNode just Update()d every node (slow ones included) — counts as a slow update.
             _lastSlowUpdateMs = Environment.TickCount64;
             MarkAmbiguousNames(descriptors);
@@ -1211,7 +1307,8 @@ public sealed class SensorService : IDisposable
         // Throttle detection reads live CPU values every tick. Under smart polling the CPU node
         // may back no active sensor id, so force its owner into the active set — otherwise the
         // detector sees stale temps (late detection / false HOT). Not slow, so a false entry.
-        if (CurrentConfig.ThrottleIndicatorEnabled)
+        // The power-limit detection needs the same temperatures to rule heat out.
+        if (CurrentConfig.ThrottleIndicatorEnabled || CurrentConfig.PowerLimitDetectionEnabled)
         {
             IHardware? throttleOwner = _throttleDistanceSensors.Length > 0
                 ? _throttleDistanceSensors[0].Owner
