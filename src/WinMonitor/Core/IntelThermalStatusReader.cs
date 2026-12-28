@@ -51,8 +51,7 @@ internal sealed class IntelThermalStatusReader : IDisposable
                     if (hr == 0) hr = reader._pawnIo.Load(module);
                 }, OpenTimeoutMs))
             {
-                // Still running and still owning the handle: close the gate, leave the handle.
-                reader._gate.Dispose();
+                reader.Dispose(); // leaves the handle alone while the call still runs
                 return null;
             }
             if (hr != 0)

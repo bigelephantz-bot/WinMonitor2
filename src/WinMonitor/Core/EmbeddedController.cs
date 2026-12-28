@@ -26,8 +26,7 @@ namespace WinMonitor.Core;
 /// The budget bounds our own waiting; it cannot bound the kernel. The batch therefore runs on a
 /// <see cref="NativeCallGate"/>, so a PawnIO IOCTL that never returns costs the poll thread its
 /// timeout rather than the rest of the session. A wedged call keeps the PawnIO handle and the
-/// mutex forever, so the EC is disabled for the process and those objects are deliberately never
-/// disposed.
+/// mutex, so the EC is off until the call returns and those objects are not disposed before that.
 /// </summary>
 public sealed class EmbeddedController : IDisposable, IEcSensorReader
 {
@@ -41,8 +40,8 @@ public sealed class EmbeddedController : IDisposable, IEcSensorReader
     private const int WaitStatusMaxMs = 10;      // per-handshake-step ceiling (was 100)
     private const int DefaultBudgetMs = 40;      // per block-read total budget (poll thread)
     private const int DiagnosticDumpBudgetMs = 250; // explicit standalone SensorDump probe only
-    // Headroom over the budget before a call counts as wedged rather than merely slow: the batch
-    // bounds its own waiting, so overshooting this can only mean a native call that did not return.
+    // Headroom over the budget before the caller gives up. The batch bounds its own waiting, so
+    // overshooting this means a native call that does not return, or a CPU too busy to run the gate.
     private const int GateMarginMs = 250;
     private const int OpenGateTimeoutMs = 5000;  // driver open + module load, once per session
 
@@ -51,7 +50,7 @@ public sealed class EmbeddedController : IDisposable, IEcSensorReader
 
     private readonly object _lock = new();
     private readonly NativeCallGate _gate = new("EcAccess");
-    private readonly int? _readGateTimeoutMs;
+    private readonly int? _testGateTimeoutMs;
 
     // Batch buffers owned by the gate thread, never handed to a caller. A timed-out worker keeps
     // writing into whatever it was given, so the caller's arrays must not be the same objects;
@@ -91,12 +90,19 @@ public sealed class EmbeddedController : IDisposable, IEcSensorReader
         if (readGateTimeoutMs is <= 0) throw new ArgumentOutOfRangeException(nameof(readGateTimeoutMs));
         _pawn = pawn;
         _ecMutex = mutex;
-        _readGateTimeoutMs = readGateTimeoutMs;
+        _testGateTimeoutMs = readGateTimeoutMs;
         Available = true;
     }
 
     /// <summary>Human-readable reason Available is false, for the UI. Null when available.</summary>
     public string? UnavailableReason { get; private set; }
+
+    /// <summary>
+    /// True when the EC is off only because a call did not finish in time, and that call is not
+    /// running any more: typically a heavy CPU load. <see cref="Initialize"/> can open a new session
+    /// then. It may take seconds while the load goes on, so attempts should be spaced.
+    /// </summary>
+    public bool CanReopen => !Available && UnavailableReason is "ec_wedged" or "open_timeout" && !_gate.Wedged;
 
     /// <summary>
     /// Attempts to bring the EC online. Idempotent. Returns Available. Safe to call when not
@@ -145,12 +151,18 @@ public sealed class EmbeddedController : IDisposable, IEcSensorReader
                 {
                     openHr = pawn.Open();
                     if (openHr == 0) loadHr = pawn.Load(blob);
-                }, OpenGateTimeoutMs))
+                }, _testGateTimeoutMs ?? OpenGateTimeoutMs))
             {
-                // The call is still running and owns `pawn`; disposing it here would tear the
-                // handle out from under it.
-                Abandon(pawn);
-                UnavailableReason = "ec_wedged";
+                if (_gate.Wedged)
+                {
+                    // The call is still running and owns `pawn`; disposing it here would tear the
+                    // handle out from under it.
+                    Abandon(pawn);
+                    UnavailableReason = "ec_wedged";
+                    return false;
+                }
+                pawn.Dispose(); // it never started, or it returned a moment too late
+                UnavailableReason = "open_timeout";
                 return false;
             }
 
@@ -266,9 +278,11 @@ public sealed class EmbeddedController : IDisposable, IEcSensorReader
             // using — and releasing — the exact objects it started with.
             bool completed = _gate.TryRun(
                 () => ReadBatch(pawn, mutex, addrs, workData, workFlags, sw, budgetMs),
-                _readGateTimeoutMs ?? budgetMs + GateMarginMs);
+                _testGateTimeoutMs ?? budgetMs + GateMarginMs);
             PublishBatch(completed, workData, workFlags, data, flags);
-            if (!completed) MarkWedgedLocked(pawn, mutex, workData, workFlags);
+            // An open gate means that the batch never started or is back by now: this read has no
+            // result, but nothing is in use and the next one can go ahead.
+            if (!completed && _gate.Wedged) MarkWedgedLocked(pawn, mutex, workData, workFlags);
         }
         finally
         {
@@ -339,7 +353,7 @@ public sealed class EmbeddedController : IDisposable, IEcSensorReader
         if (!Available) return;
         Available = false;
         UnavailableReason = "ec_wedged";
-        Diag.Log("ec", "EC read did not return; EC sensors disabled for this session "
+        Diag.Log("ec", "EC read did not return; EC sensors off until it does "
             + "(driver handle, " + SharedMutexName + " and its buffers retained for the abandoned call)");
     }
 

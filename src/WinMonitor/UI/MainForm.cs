@@ -866,7 +866,8 @@ public sealed class MainForm : Form
         var historyIds = new string[_chartSources.Count];
         for (int i = 0; i < historyIds.Length; i++) historyIds[i] = _chartSources[i].Id;
         _ctx.Stats.ArmHistories(historyIds);
-        _chart.SetSources(_chartSources, _displayHistoryProvider, _ctx.Config.ChartMinutes);
+        _chart.SetSources(_chartSources, _displayHistoryProvider, _ctx.Config.ChartMinutes,
+            SensorService.SlowestCadence(_ctx.Config));
     }
 
     private ChartSeriesSource MakeChartSource(SensorDescriptor d, Color color)
@@ -1064,10 +1065,13 @@ public sealed class MainForm : Form
             string path = await _ctx.ExportTimeSeriesCsvAsync(dlg.FileName);
             if (IsDisposed || Disposing) return;
             string message = Loc.F("main.export_done", path);
+            bool faulted = _ctx.Stats.SessionHistoryFaulted;
+            if (faulted)
+                message += Environment.NewLine + Environment.NewLine + Loc.T("main.export_faulted");
             if (_ctx.Stats.SessionHistoryTruncated)
                 message += Environment.NewLine + Environment.NewLine + Loc.T("main.export_truncated");
             MessageBox.Show(this, message, Loc.T("app.name"),
-                MessageBoxButtons.OK, MessageBoxIcon.Information);
+                MessageBoxButtons.OK, faulted ? MessageBoxIcon.Warning : MessageBoxIcon.Information);
         }
         catch (Exception ex)
         {
@@ -1531,18 +1535,15 @@ public sealed class MainForm : Form
                         MessageBoxButtons.YesNo, MessageBoxIcon.Question);
                     minimize = result == DialogResult.Yes;
                 }
-                if (!minimize)
-                {
-                    _ctx.ExitApp();
-                }
+                if (!minimize && !_ctx.ExitApp()) e.Cancel = true;
                 // "Minimize to tray" lets the form close and DISPOSE so a hidden window holds no
                 // GDI/handle resources; WinMonitorContext.ShowMainWindow recreates it on demand.
                 // Config.ChartSensorIds is already current (OnItemChecked persists real toggles),
                 // so no flush here — persisting the auto-default would clobber empty=auto.
             }
-            else
+            else if (!_ctx.ExitApp())
             {
-                _ctx.ExitApp();
+                e.Cancel = true;
             }
         }
         base.OnFormClosing(e);

@@ -28,6 +28,9 @@ var tests = new (string Name, Action Run)[]
     (nameof(PersistedEcFanMappingTests), PersistedEcFanMappingTests),
     (nameof(ConfigMigrationTests), ConfigMigrationTests),
     (nameof(LoggingCompletenessTests), LoggingCompletenessTests),
+    (nameof(LoggingWaitsForDisplayNamesTests), LoggingWaitsForDisplayNamesTests),
+    (nameof(PublishPreservesPortableStateTests), PublishPreservesPortableStateTests),
+    (nameof(AuditedCallSitesTests), AuditedCallSitesTests),
     (nameof(PollThreadLifetimeTests), PollThreadLifetimeTests),
     (nameof(TrayLatestValuePruneTests), TrayLatestValuePruneTests),
     (nameof(TraySparklineTests.UnchangedSamplesAdvance), TraySparklineTests.UnchangedSamplesAdvance),
@@ -47,13 +50,21 @@ var tests = new (string Name, Action Run)[]
     (nameof(EcLifecycleTests.AvailabilityTransitions), EcLifecycleTests.AvailabilityTransitions),
     (nameof(EcLifecycleTests.TimeoutResetLateCompletion), EcLifecycleTests.TimeoutResetLateCompletion),
     (nameof(EcLifecycleTests.CompletedReadAndDispose), EcLifecycleTests.CompletedReadAndDispose),
+    (nameof(EcLifecycleTests.LateReadsAreNotFatal), EcLifecycleTests.LateReadsAreNotFatal),
+    (nameof(EcLifecycleTests.PollingReopensTheEc), EcLifecycleTests.PollingReopensTheEc),
     (nameof(ChartWindowTests), ChartWindowTests.Run),
+    (nameof(ChartWindowTests.GapsAreNotBridged), ChartWindowTests.GapsAreNotBridged),
     (nameof(AppLifecycleTests.EcSettingsPublication), AppLifecycleTests.EcSettingsPublication),
     (nameof(AppLifecycleTests.SettingsDraftTransaction), AppLifecycleTests.SettingsDraftTransaction),
+    (nameof(AppLifecycleTests.RemovedOverridesMerge), AppLifecycleTests.RemovedOverridesMerge),
+    (nameof(AppLifecycleTests.RenamedProfileKeepsLiveChanges), AppLifecycleTests.RenamedProfileKeepsLiveChanges),
+    (nameof(AppLifecycleTests.RestoredDefaultsMatchAFreshStart), AppLifecycleTests.RestoredDefaultsMatchAFreshStart),
     (nameof(AppLifecycleTests.ExportLifetime), AppLifecycleTests.ExportLifetime),
     (nameof(AppLifecycleTests.DisplayEventWiring), AppLifecycleTests.DisplayEventWiring),
     (nameof(HistoryLifecycleTests.RetiredSensorExport), HistoryLifecycleTests.RetiredSensorExport),
     (nameof(HistoryLifecycleTests.MeasurementRevisions), HistoryLifecycleTests.MeasurementRevisions),
+    (nameof(HistoryLifecycleTests.AbsentSensorIsNotExported), HistoryLifecycleTests.AbsentSensorIsNotExported),
+    (nameof(HistoryLifecycleTests.ReplacedDriveStartsItsOwnHistory), HistoryLifecycleTests.ReplacedDriveStartsItsOwnHistory),
     (nameof(HistoryLifecycleTests.ResetAndObservationState), HistoryLifecycleTests.ResetAndObservationState),
     (nameof(HistoryLifecycleTests.BatchedHistoryScan), HistoryLifecycleTests.BatchedHistoryScan),
     (nameof(HistoryLifecycleTests.VisibleWindowReuse), HistoryLifecycleTests.VisibleWindowReuse),
@@ -82,12 +93,19 @@ var tests = new (string Name, Action Run)[]
     ("PowerLimit" + nameof(PowerLimitTests.WindowsCountersAreReadable), PowerLimitTests.WindowsCountersAreReadable),
 };
 
+// An exception while a control paints does not reach the check that caused it: WinForms catches it and
+// shows a dialog, which would stop an unattended run forever.
+Exception? windowError = null;
+Application.ThreadException += (_, e) => windowError ??= e.Exception;
+
 int failures = 0;
 foreach ((string name, Action run) in tests)
 {
     try
     {
+        windowError = null;
         run();
+        if (windowError is not null) throw windowError;
         Console.WriteLine($"PASS {name}");
     }
     catch (Exception ex)
@@ -437,6 +455,104 @@ static void LoggingCompletenessTests()
 }
 
 /// <summary>
+/// New descriptors get their display names from the UI thread after the first tick that uses them: at
+/// startup, after a rescan and when ACPI zones appear. Rows written before that used to end up in a
+/// file of their own, with raw names as headers.
+/// </summary>
+static void LoggingWaitsForDisplayNamesTests()
+{
+    string directory = Path.Combine(Path.GetTempPath(), "WinMonitor-lognames-" + Guid.NewGuid().ToString("N"));
+    var config = new AppConfig { Logging = new LoggingConfig { Enabled = true, IntervalSeconds = 1, RetentionDays = 0 } };
+    try
+    {
+        var descriptors = new[] { Unnamed("/test/a", "P-Core #1"), Unnamed("/test/b", "") };
+        int sweeps = 0;
+        using (var logger = new HistoryLogger(config, () => descriptors, directory))
+        {
+            void Tick(float value) => logger.Accept(
+                new[] { Sample("/test/a", value, DateTime.UtcNow), Sample("/test/b", value, DateTime.UtcNow) },
+                complete: true, () => sweeps++);
+
+            Tick(40f);
+            Check.True(sweeps == 1 && !Directory.Exists(directory), "A row without final column names must wait.");
+            descriptors[0].DisplayName = "P-Core #1 (Temperature)";
+            Tick(41f);
+
+            // A rescan replaces the descriptors; their names arrive a moment later again. The second
+            // sensor has no name at all and must not hold up the log.
+            descriptors = new[] { Unnamed("/test/a", "P-Core #1"), Unnamed("/test/b", "") };
+            Thread.Sleep(1100); // the next row is due
+            Tick(42f);
+            Check.Equal(2, sweeps, "The row after a rescan must wait for the names as well.");
+            descriptors[0].DisplayName = "P-Core #1 (Temperature)";
+            Tick(43f);
+        }
+
+        string[] files = Directory.GetFiles(directory, "winmonitor-*.csv");
+        Check.Equal(1, files.Length, "All rows of a day belong in one file.");
+        string[] lines = File.ReadAllLines(files[0]);
+        Check.True(lines.Length == 3 && lines[0].Contains("P-Core #1 (Temperature)", StringComparison.Ordinal)
+                   && lines[1].Contains(",41,", StringComparison.Ordinal) && lines[2].Contains(",43,", StringComparison.Ordinal),
+            "The file should hold both rows under the names the user sees.");
+    }
+    finally
+    {
+        try { if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true); } catch { }
+    }
+
+    static SensorDescriptor Unnamed(string id, string name) => new()
+    {
+        Id = id, HardwareName = "CPU", Name = name, Category = SensorCategory.Cpu, Quantity = SensorQuantity.Temperature,
+    };
+}
+
+/// <summary>
+/// Some fixes are a single call in code that needs windows, a tray icon or the driver, so this harness
+/// cannot run it. These calls were missing or wrong once; a check on the source keeps them.
+/// </summary>
+static void AuditedCallSitesTests()
+{
+    static string Body(string file, string from, string to)
+    {
+        string source = ReadRepositoryFile(file).Replace("\r\n", "\n");
+        int start = source.IndexOf(from, StringComparison.Ordinal);
+        int end = start < 0 ? -1 : source.IndexOf(to, start + from.Length, StringComparison.Ordinal);
+        Check.True(end > start && start >= 0, "The checked code moved: " + from + " in " + file);
+        return source[start..end];
+    }
+    static int Count(string text, string part) => text.Split(part).Length - 1;
+
+    string closing = Body("src/WinMonitor/UI/MainForm.cs", "void OnFormClosing(", "void RestoreWindowBounds(");
+    Check.True(Count(closing, "_ctx.ExitApp()") == 2 && Count(closing, "!_ctx.ExitApp()") == 2 && Count(closing, "e.Cancel = true") == 2,
+        "Declining the exit question must keep the main window open.");
+
+    string profiles = ReadRepositoryFile("src/WinMonitor/UI/SettingsForm.Profiles.cs");
+    foreach (string call in new[] { "_draft.AddProfile(Profile.CreateDefault", "_draft.AddProfile(src.Clone", "_draft.RenameProfile(", "_draft.RemoveProfile(" })
+        Check.True(profiles.Contains(call, StringComparison.Ordinal), "The draft has to know about this change of a profile: " + call);
+    Check.True(!profiles.Contains("Config.Profiles.Add(", StringComparison.Ordinal)
+               && !profiles.Contains("Config.Profiles.Remove(", StringComparison.Ordinal), "Profiles must not be changed behind the draft's back.");
+
+    Check.True(Body("src/WinMonitor/UI/MainForm.cs", "void ExportTimeSeriesCsv(", "string CsvFilter(").Contains("main.export_faulted", StringComparison.Ordinal)
+               && ReadRepositoryFile("src/WinMonitor/UI/SettingsForm.Diagnostics.cs").Contains("set.diag.history_faulted", StringComparison.Ordinal),
+        "A history that could not be written must be reported to the user.");
+    Check.True(Body("src/WinMonitor/Tray/IconRenderer.cs", "int ComputeCanvasSize()", "int fx =").Contains("GetDpiForWindow(taskbar)", StringComparison.Ordinal),
+        "The system DPI does not notice a scale change, so the icons have to follow the taskbar.");
+    Check.True(Body("src/WinMonitor/Program.cs", "class SyncWindow", "void WndProc(").Contains("ChangeWindowMessageFilterEx(Handle, (uint)WmTaskbarCreated", StringComparison.Ordinal),
+        "An elevated window only receives Explorer's messages that it allows.");
+    Check.True(ReadRepositoryFile("tools/SensorDump/Program.cs").Contains("KnownEcProfiles.ApplyOnce(config.Ec)", StringComparison.Ordinal),
+        "The fan guide checks the built-in fan mapping with SensorDump.");
+}
+
+/// <summary>Republishing the portable build replaces its folder, and the log beside the exe is user data.</summary>
+static void PublishPreservesPortableStateTests()
+{
+    string script = ReadRepositoryFile("publish.ps1");
+    foreach (string name in new[] { "config.json", "crash.log", "winmonitor.log", "winmonitor.log.1", "logs" })
+        Check.True(script.Contains("\"" + name + "\"", StringComparison.Ordinal),
+            "publish.ps1 must keep this file of an existing portable build: " + name);
+}
+
+/// <summary>
 /// Shutdown must distinguish "asked the poll thread to stop" from "the poll thread has left".
 /// A tick wedged in a native LHM/EC call still owns the Computer and the wait handles, so a
 /// timed-out join may not be treated as an exit.
@@ -551,11 +667,32 @@ static void NativeCallGateTests()
         int afterWedge = 0;
         Check.True(!gate.TryRun(() => afterWedge++, 5000), "A closed gate must accept no further work.");
         Check.Equal(0, afterWedge, "A closed gate must not run the delegate.");
+
+        // A late return proves that the driver was slow and not stuck.
+        release.Set();
+        Check.True(SpinWait.SpinUntil(() => !gate.Wedged, TimeSpan.FromSeconds(10)),
+            "A call that does return must open the gate again.");
+        Check.True(gate.TryRun(() => afterWedge++, 5000), "The reopened gate should accept work.");
+        Check.Equal(1, afterWedge, "Only the new delegate should have run.");
     }
     finally
     {
         release.Set();
     }
+
+    // On a fully loaded CPU the worker may not get to the call in time. Nothing has started then,
+    // so nothing can be in use, and closing the gate would switch the feature off for no reason.
+    using var processorFree = new ManualResetEventSlim(false);
+    using var starved = new NativeCallGate("StarvedGate", processorFree.Wait);
+    int skipped = 0;
+    Check.True(!starved.TryRun(() => skipped++, 50), "A call that did not start in time has no result.");
+    Check.True(!starved.Wedged, "A call that never started must not close the gate.");
+    processorFree.Set();
+    Thread.Sleep(200); // time for the worker to notice what is left of the request
+    Check.Equal(0, skipped, "A call that was given up must not run later: its caller has moved on.");
+    int next = 0;
+    Check.True(starved.TryRun(() => next++, 5000), "The next call should go through once the CPU is free.");
+    Check.Equal(1, next, "The next call should run once.");
 }
 
 /// <summary>
@@ -853,6 +990,7 @@ static void SessionSpoolFaultTests()
     tracker.Accept(new[] { Sample(descriptor.Id, 12f, t0.AddSeconds(2)) });
     tracker.Accept(new[] { Sample(descriptor.Id, 99f, t0.AddSeconds(2)) });
 
+    Check.True(!tracker.SessionHistoryFaulted, "A healthy history has nothing to report.");
     // Simulate exactly what Append's catch does on a write failure.
     object spool = PrivateField(tracker, "_sessionHistory")!;
     spool.GetType().GetMethod("CloseWriter", BindingFlags.Instance | BindingFlags.NonPublic)!
@@ -861,6 +999,8 @@ static void SessionSpoolFaultTests()
         .SetValue(spool, true);
 
     tracker.Accept(new[] { Sample(descriptor.Id, 50f, t0.AddSeconds(3)) });   // dropped
+    Check.True(tracker.SessionHistoryFaulted && !tracker.SessionHistoryTruncated,
+        "Dropped samples must be reported as a write failure, not as the size limit.");
 
     try
     {

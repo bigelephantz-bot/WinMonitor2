@@ -1,4 +1,7 @@
+using System.Reflection;
+using LibreHardwareMonitor.Hardware;
 using WinMonitor.Core;
+using WinMonitor.Tests;
 
 static class HistoryLifecycleTests
 {
@@ -33,6 +36,70 @@ static class HistoryLifecycleTests
                 "Loss of a latest value must not hide previously recorded history.");
         }
         finally { File.Delete(path); }
+    }
+
+    /// <summary>A tray sparkline asks for the history of its sensor even if that sensor is missing.</summary>
+    public static void AbsentSensorIsNotExported()
+    {
+        string path = TempCsv();
+        DateTime time = Utc();
+        using var tracker = new StatsTracker(4);
+        try
+        {
+            tracker.ArmHistories(["/hdd/9/temperature/0", "later"]);
+            tracker.Accept([Sample("A", 30, time)], [Descriptor("A", SensorQuantity.Temperature)]);
+            // A sensor that shows up after it was asked for is a normal one.
+            tracker.Accept([Sample("A", 31, time.AddSeconds(1)), Sample("later", 5, time.AddSeconds(1))],
+                [Descriptor("A", SensorQuantity.Temperature), Descriptor("later", SensorQuantity.Power, name: "Late")]);
+            tracker.ExportTimeSeriesCsv(path);
+            string header = File.ReadAllLines(path)[0];
+            Check.Equal(3, header.Split(',').Length, "Only sensors that existed may have a column: " + header);
+            Check.True(header.Contains("Late", StringComparison.Ordinal), "The sensor that appeared later must keep its column.");
+        }
+        finally { File.Delete(path); }
+    }
+
+    /// <summary>
+    /// Windows gives the number of a removed drive to the next one, and the sensor id is built from
+    /// that number. The readings of the two drives must not be mixed.
+    /// </summary>
+    public static void ReplacedDriveStartsItsOwnHistory()
+    {
+        SensorDescriptor first = DriveSensor("Drive A"), second = DriveSensor("Drive B");
+        Check.Equal(first.Id, second.Id, "The check needs two drives with the same sensor id.");
+        string path = TempCsv();
+        DateTime time = Utc();
+        using var tracker = new StatsTracker(4);
+        try
+        {
+            tracker.Accept([Sample(first.Id, 71, time)], [first]);
+            tracker.Accept([], []); // unplugged
+            tracker.Accept([Sample(second.Id, 35, time.AddMinutes(1))], [second]);
+            Check.Equal(35f, tracker.GetStats(second.Id)!.Max, "The new drive must not inherit the old maximum.");
+            tracker.ExportTimeSeriesCsv(path);
+            string[] lines = File.ReadAllLines(path);
+            Check.True(lines[0].Contains("Drive A", StringComparison.Ordinal) && lines[0].Contains("Drive B", StringComparison.Ordinal),
+                "Each drive needs a column under its own name: " + lines[0]);
+            Check.Equal("71,", string.Join(',', lines[1].Split(',').Skip(1)), "The first reading belongs to the first drive.");
+            Check.Equal(",35", string.Join(',', lines[2].Split(',').Skip(1)), "The second reading belongs to the second drive.");
+        }
+        finally { File.Delete(path); }
+    }
+
+    /// <summary>Runs the real descriptor code on a drive as LibreHardwareMonitor presents it.</summary>
+    private static SensorDescriptor DriveSensor(string model)
+    {
+        ISensor sensor = PowerLimitTests.FakeNode.Create<ISensor>(("Name", "Temperature"), ("Value", 30f),
+            ("SensorType", SensorType.Temperature), ("Identifier", new Identifier("hdd", "1", "temperature", "0")));
+        IHardware drive = PowerLimitTests.FakeNode.Create<IHardware>(("HardwareType", HardwareType.Storage), ("Name", model),
+            ("Sensors", new[] { sensor }), ("SubHardware", Array.Empty<IHardware>()));
+        MethodInfo add = typeof(SensorService).GetMethod("AddHardwareNode", BindingFlags.Static | BindingFlags.NonPublic)!;
+        var descriptors = new List<SensorDescriptor>();
+        object?[] arguments = add.GetParameters().Select(p => p.ParameterType == typeof(IHardware) ? drive
+            : p.ParameterType == typeof(List<SensorDescriptor>) ? descriptors
+            : Activator.CreateInstance(p.ParameterType)).ToArray();
+        add.Invoke(null, arguments);
+        return descriptors.Single();
     }
 
     public static void MeasurementRevisions()

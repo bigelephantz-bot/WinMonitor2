@@ -156,7 +156,7 @@ try {
     }
 
     # Preserve portable user state while replacing only the application payload.
-    foreach ($name in @("config.json", "config.json.bak", "config.json.recovered", "config.json.newer-version", "crash.log", "logs")) {
+    foreach ($name in @("config.json", "config.json.bak", "config.json.recovered", "config.json.newer-version", "crash.log", "winmonitor.log", "winmonitor.log.1", "logs")) {
         $source = Join-Path $portable $name
         if (Test-Path -LiteralPath $source) {
             Copy-Item -LiteralPath $source -Destination $portableState -Recurse -Force -ErrorAction Stop

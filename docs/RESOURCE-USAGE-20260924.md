@@ -11,7 +11,7 @@ R7 已修正。相同數值的新樣本會推進系統匣迷你曲線，舊尖�
 
 ## 正式量測條件
 
-- 量測基底為 main `941f6b2`（v1.3.0），加上當時尚未提交的 R7 修正；此修正納入 v1.3.1，版本更新未改變量測邏輯。
+- 量測基底為 main `50f66fc`（v1.3.0），加上當時尚未提交的 R7 修正；此修正納入 v1.3.1，版本更新未改變量測邏輯。
 - Windows、非系統管理員、.NET 10.0.12、16 個邏輯處理器。量測工具與正式程式的 GC/PGO 設定已逐項比對：workstation GC、Concurrent=false、ConserveMemory=5、TieredPGO=true。
 - 使用真正的 WinMonitorContext、感測器輪詢與 WinForms 視窗；38 個 descriptors，選取有回報值的 CPU Load 加 3 條 CPU Power。1 秒輪詢、1 個啟用迷你曲線的系統匣圖示、1 分鐘圖表。
 - 啟動先暖機 20 秒；每個狀態再暖機 10 秒、量測至少 30 秒，每秒取樣。第一輪依系統匣→主視窗→圖表→診斷頁，第二輪反序。切換狀態會關閉舊視窗，符合 close-to-tray。

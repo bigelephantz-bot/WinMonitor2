@@ -19,6 +19,7 @@ if (args.Any(a => string.Equals(a, "--ec-probe", StringComparison.OrdinalIgnoreC
 }
 
 var config = new AppConfig { PollIntervalMs = 1000 };
+KnownEcProfiles.ApplyOnce(config.Ec); // the app's own default for this machine, so its fan shows up here too
 using var svc = new SensorService(config);
 svc.Start();
 

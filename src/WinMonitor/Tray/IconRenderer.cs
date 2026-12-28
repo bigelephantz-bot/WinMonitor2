@@ -11,7 +11,7 @@ namespace WinMonitor.Tray;
 /// ownership of that HICON, so every icon obtained from <see cref="RenderText"/> MUST be
 /// returned through <see cref="ReleaseIcon"/> or the GDI handle leaks (the wrapper's
 /// Dispose alone is not enough).
-/// The canvas matches the shell's actual small-icon size at the current system DPI
+/// The canvas matches the shell's actual small-icon size at the taskbar's DPI
 /// (SM_CXSMICON/SM_CYSMICON — 16x16 at 100% scaling, 24x24 at 150%), so the taskbar shows our
 /// pixels 1:1; rendering 32x32 and letting the shell resample down was one source of blur.
 /// The size is cached rather than queried per render, and <see cref="RefreshMetrics"/> drops it
@@ -302,16 +302,21 @@ public static class IconRenderer
     }
 
     /// <summary>
-    /// Shell small-icon edge at the current system DPI. Fallback chain:
-    /// GetSystemMetricsForDpi(GetDpiForSystem()) → GetSystemMetrics → 16 scaled by DPI → 16.
+    /// Shell small-icon edge at the taskbar's DPI. Fallback chain:
+    /// GetSystemMetricsForDpi(taskbar or system DPI) → GetSystemMetrics → 16 scaled by DPI → 16.
     /// </summary>
     private static int ComputeCanvasSize()
     {
         uint dpi = 96;
         try
         {
-            uint systemDpi = GetDpiForSystem(); // user32, Win10 1607+
-            if (systemDpi > 0) dpi = systemDpi;
+            // The system DPI stays what it was when the user signed in, so it cannot tell that the
+            // display scale changed. The taskbar shows the icons and always has the current value.
+            // It does not exist yet during sign-in, or while Explorer restarts.
+            IntPtr taskbar = FindWindow("Shell_TrayWnd", null);
+            uint shellDpi = taskbar != IntPtr.Zero ? GetDpiForWindow(taskbar) : 0; // user32, Win10 1607+
+            if (shellDpi == 0) shellDpi = GetDpiForSystem();
+            if (shellDpi > 0) dpi = shellDpi;
             int cx = GetSystemMetricsForDpi(SmCxSmIcon, dpi);
             int cy = GetSystemMetricsForDpi(SmCySmIcon, dpi);
             if (cx > 0 && cy > 0) return Math.Max(cx, cy);
@@ -462,6 +467,12 @@ public static class IconRenderer
         _badgePath = path;
         return path;
     }
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern IntPtr FindWindow(string className, string? windowName);
+
+    [DllImport("user32.dll")]
+    private static extern uint GetDpiForWindow(IntPtr window);
 
     [DllImport("user32.dll")]
     private static extern uint GetDpiForSystem();

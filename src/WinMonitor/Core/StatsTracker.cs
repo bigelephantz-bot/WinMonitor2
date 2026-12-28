@@ -277,6 +277,12 @@ public sealed class StatsTracker : IDisposable
         get { lock (_gate) return _sessionHistory.Truncated || _catalogTruncated; }
     }
 
+    /// <summary>True when later samples are missing from every export because writing them failed.</summary>
+    public bool SessionHistoryFaulted
+    {
+        get { lock (_gate) return _sessionHistory.Faulted; }
+    }
+
     public long SessionHistoryBytes
     {
         get { lock (_gate) return _sessionHistory.BytesWritten; }
@@ -294,7 +300,14 @@ public sealed class StatsTracker : IDisposable
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
             snapshot = _sessionHistory.Capture();
-            catalog = _catalog.ToArray();
+            // Asking for the history of a sensor that is not there (a tray icon for a drive that is
+            // not plugged in) reserves an entry for it. Without a descriptor and without a single
+            // record there is nothing to export, and its name and unit would be made up.
+            var unseen = new HashSet<string>(StringComparer.Ordinal);
+            foreach (Entry entry in _entries.Values)
+                if (!entry.MetadataKnown && Array.IndexOf(snapshot.SensorIds, entry.Definition.HistoryId) < 0)
+                    unseen.Add(entry.Definition.HistoryId);
+            catalog = _catalog.FindAll(definition => !unseen.Contains(definition.HistoryId)).ToArray();
         }
         using (snapshot) return HistoryLogger.ExportTimeSeriesCsv(path, catalog, snapshot);
     }

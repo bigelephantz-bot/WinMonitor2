@@ -197,6 +197,8 @@ public sealed partial class SettingsForm
         sb.Append(Loc.T("set.diag.history_size")).Append(": ")
             .Append((spoolBytes / (1024.0 * 1024.0)).ToString("N1", CultureInfo.CurrentCulture))
             .Append(" MB");
+        if (_ctx.Stats.SessionHistoryFaulted)
+            sb.Append("  ").Append(Loc.T("set.diag.history_faulted"));
         if (_ctx.Stats.SessionHistoryTruncated)
             sb.Append("  ").Append(Loc.T("set.diag.history_truncated"));
 
@@ -247,6 +249,7 @@ public sealed partial class SettingsForm
                 _ctx.Sensors.PawnIoVersion,
                 _ctx.Stats.SessionHistoryBytes,
                 _ctx.Stats.SessionHistoryTruncated,
+                _ctx.Stats.SessionHistoryFaulted,
                 Diag.LogPath);
             string path = await _ctx.ExportDiagnosticBundleAsync(dialog.FileName, snapshot);
             if (IsDisposed || Disposing) return;
