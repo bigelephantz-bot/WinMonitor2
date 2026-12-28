@@ -5,7 +5,7 @@ namespace WinMonitor.Core;
 
 /// <summary>
 /// Start or end of a suspected power-supply limit. The two power readings are evidence for the log
-/// only; they are missing without elevation and never take part in the decision.
+/// only and never take part in the decision: the CPU's needs elevation, so it is often missing.
 /// </summary>
 internal readonly record struct PowerLimitEvent(
     bool Started,
@@ -39,10 +39,10 @@ internal readonly record struct PowerLimitEvent(
 }
 
 /// <summary>
-/// Feeds <see cref="PowerLimitDetector"/> once per polling tick and owns the counters behind it. They
-/// are read only on external power, the one state in which a limit can be suspected, so the
-/// feature costs nothing on battery. The polling thread owns everything here except
-/// <see cref="NotifyPowerSourceChanged"/>.
+/// Feeds <see cref="PowerLimitDetector"/> once per polling tick and owns the performance counters
+/// behind it. They are opened and read only on external power, the one state in which a limit can be
+/// suspected. The polling thread owns everything here except <see cref="NotifyPowerSourceChanged"/>
+/// and <see cref="OnExternalPower"/>.
 /// </summary>
 internal sealed class PowerLimitMonitor : IDisposable
 {
@@ -55,10 +55,13 @@ internal sealed class PowerLimitMonitor : IDisposable
     private bool _openAttempted;
     private double _baseFrequencyGhz;
     private int _powerSourceChanged; // Interlocked: set by the power event, consumed by the next tick
+    private volatile bool _onExternalPower;
 
     public PowerLimitMonitor(Func<long>? clock = null, Func<PowerSource>? readPowerSource = null,
         Func<ICpuPerformanceCounters?>? openCounters = null)
     {
+        // Counts time asleep on .NET 10 but not from .NET 11 on. No window spans a sleep either way,
+        // because a resume rescans the hardware and that calls Restart.
         _clock = clock ?? (static () => Environment.TickCount64);
         _readPowerSource = readPowerSource ?? ReadPowerSource;
         _openCounters = openCounters ?? (static () => CpuPerformanceCounters.TryOpen());
@@ -68,20 +71,31 @@ internal sealed class PowerLimitMonitor : IDisposable
     public double Busy => _detector.Busy;
     public double FrequencyGhz => _baseFrequencyGhz * _detector.Performance / 100;
 
+    /// <summary>
+    /// Whether detection is on and the last tick saw an uninterrupted external supply. Only then can
+    /// a limit be suspected, and only then does heat have to be ruled out. Any thread may read it.
+    /// </summary>
+    public bool OnExternalPower => _onExternalPower;
+
     public PowerLimitTransition Poll(bool enabled, bool thermalLimit)
     {
         if (!enabled)
         {
+            _onExternalPower = false;
             CloseCounters();
             return _detector.Stop() ? PowerLimitTransition.Ended : PowerLimitTransition.None;
         }
 
         // A charger that is pulled and plugged back in between two ticks looks connected both times.
         if (Interlocked.Exchange(ref _powerSourceChanged, 0) != 0 && _detector.Stop())
+        {
+            _onExternalPower = false; // the supply was interrupted; the next tick starts over
             return PowerLimitTransition.Ended;
+        }
 
         PowerSource source = _readPowerSource();
-        CpuPerformanceReading? reading = source == PowerSource.External ? ReadCounters() : null;
+        _onExternalPower = source == PowerSource.External;
+        CpuPerformanceReading? reading = _onExternalPower ? ReadCounters() : null;
         return _detector.Observe(_clock(), source, reading, thermalLimit);
     }
 
@@ -117,11 +131,14 @@ internal sealed class PowerLimitMonitor : IDisposable
     }
 
     private static PowerSource ReadPowerSource()
+        => ToPowerSource(SystemInformation.PowerStatus.PowerLineStatus, SystemInformation.PowerStatus.BatteryChargeStatus);
+
+    internal static PowerSource ToPowerSource(PowerLineStatus line, BatteryChargeStatus battery)
     {
-        PowerStatus status = SystemInformation.PowerStatus;
         // The advice is to unplug the charger. Without a battery that switches the computer off.
-        if ((status.BatteryChargeStatus & BatteryChargeStatus.NoSystemBattery) != 0) return PowerSource.Unknown;
-        return status.PowerLineStatus switch
+        // (An unknown battery state has all bits set and ends up here too.)
+        if ((battery & BatteryChargeStatus.NoSystemBattery) != 0) return PowerSource.Unknown;
+        return line switch
         {
             PowerLineStatus.Online => PowerSource.External,
             PowerLineStatus.Offline => PowerSource.Battery,

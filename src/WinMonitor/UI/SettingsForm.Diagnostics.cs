@@ -26,6 +26,8 @@ public sealed partial class SettingsForm
             RowCount = 3,
             Padding = new Padding(14),
         };
+        // Without this, the hint's one-line width would widen the column beyond the window.
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
@@ -44,7 +46,7 @@ public sealed partial class SettingsForm
             Multiline = true,
             ReadOnly = true,
             ScrollBars = ScrollBars.Vertical,
-            WordWrap = false,
+            WordWrap = true, // a horizontal scroll position would be lost on every refresh
             BorderStyle = BorderStyle.FixedSingle,
             Font = SystemFonts.MessageBoxFont,
             TabStop = false,

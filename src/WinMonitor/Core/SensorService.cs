@@ -573,10 +573,12 @@ public sealed class SensorService : IDisposable
             if (!skipUpdate)
             {
                 bool powerLimitEnabled = config.PowerLimitDetectionEnabled;
-                // Heat has to be ruled out even when the user turned the throttle sensor off.
+                // Heat has to be ruled out even when the user turned the throttle sensor off, but
+                // only where a limit can be suspected.
                 bool thermalLimit = throttleEnabled
                     ? _throttleState
-                    : powerLimitEnabled && ReadThermalLimit(throttleDistance, throttleFallback, nodeFailures, out _);
+                    : _powerLimit.OnExternalPower
+                        && ReadThermalLimit(throttleDistance, throttleFallback, nodeFailures, out _);
                 UpdatePowerLimit(powerLimitEnabled, thermalLimit, cpuPower, batteryPower, nodeFailures);
             }
 
@@ -768,15 +770,21 @@ public sealed class SensorService : IDisposable
     private void UpdatePowerLimit(bool enabled, bool thermalLimit, SensorEntry? cpuPower,
                                   SensorEntry? batteryPower, Dictionary<IHardware, int> nodeFailures)
     {
+        bool wasOnExternalPower = _powerLimit.OnExternalPower;
         PowerLimitTransition change = _powerLimit.Poll(enabled, thermalLimit);
+        if (_powerLimit.OnExternalPower != wasOnExternalPower)
+        {
+            lock (_sync) RecomputeActiveSetsLocked(); // smart polling may need the CPU node now, or no longer
+        }
         if (change == PowerLimitTransition.None) return;
 
         bool started = change == PowerLimitTransition.Started;
         float? cpuWatts = ReadPower(cpuPower, nodeFailures);
         float? chargeWatts = null;
-        // The battery is polled every 15 seconds at most. When a limit ends because the charger was
-        // just unplugged, its last reading still says "charging", so only the start quotes it.
-        if (started && ReadPower(batteryPower, nodeFailures) is { } battery)
+        // The battery is polled every 15 seconds at most. Right after the charger was unplugged its
+        // last reading still says "charging", so it counts only while the charger is connected.
+        bool chargerConnected = enabled ? _powerLimit.OnExternalPower : wasOnExternalPower;
+        if (chargerConnected && ReadPower(batteryPower, nodeFailures) is { } battery)
         {
             // LHM reports the amount without a sign and puts the direction into the sensor's name.
             bool draining = batteryPower!.Sensor.Name.StartsWith("Discharge", StringComparison.OrdinalIgnoreCase);
@@ -1307,8 +1315,8 @@ public sealed class SensorService : IDisposable
         // Throttle detection reads live CPU values every tick. Under smart polling the CPU node
         // may back no active sensor id, so force its owner into the active set — otherwise the
         // detector sees stale temps (late detection / false HOT). Not slow, so a false entry.
-        // The power-limit detection needs the same temperatures to rule heat out.
-        if (CurrentConfig.ThrottleIndicatorEnabled || CurrentConfig.PowerLimitDetectionEnabled)
+        // The power-limit detection needs the same temperatures while it can report something.
+        if (CurrentConfig.ThrottleIndicatorEnabled || _powerLimit.OnExternalPower)
         {
             IHardware? throttleOwner = _throttleDistanceSensors.Length > 0
                 ? _throttleDistanceSensors[0].Owner

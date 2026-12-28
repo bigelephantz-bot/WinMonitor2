@@ -195,13 +195,16 @@ internal static class DiagnosticBundleTests
         using var scope = new ScopedLog();
         scope.Append("[future] Opened project Falcon", "[sensors] Hardware rescan starting (descriptors=41)");
         File.AppendAllText(scope.LogPath, "a line torn off by a crash: project Falcon\r\n");
+        // The next record can also end up on the same line as the torn one, in front of it a
+        // category that is shared.
+        scope.Append("[history] Session spool wri" + Stamp + "[thermal] Alert Falcon disk 97.5 while SecretApp");
 
         string recent = ExportLog(scope);
         Check.True(recent.Contains(Stamp + "[future]", StringComparison.Ordinal),
             "An unreviewed entry should still show when it happened and where it came from.");
         Check.True(recent.Contains("Hardware rescan starting (descriptors=41)", StringComparison.Ordinal),
             "Reviewed lifecycle entries should stay readable.");
-        AssertAbsent(recent, "Falcon");
+        AssertAbsent(recent, "Falcon", "SecretApp", "97.5");
     }
 
     /// <summary>
@@ -276,6 +279,55 @@ internal static class DiagnosticBundleTests
             "A short Chinese label must be found inside running text.");
         Check.True(recent.Contains("Lost <redacted>, Allocation failed", StringComparison.Ordinal),
             "A short Latin label must be removed as a word without damaging other words.");
+    }
+
+    /// <summary>
+    /// Chinese text has no spaces around names and addresses, and regular expressions count Chinese
+    /// characters as letters. Neither may keep an identifier readable.
+    /// </summary>
+    public static void IdentifiersInChineseTextAreRedacted()
+    {
+        using var scope = new ScopedLog();
+        var config = new AppConfig();
+        config.SensorOverrides["/disk/0"] = new SensorOverride { Rename = "Bob" };
+        scope.Append(
+            "[backend] 使用者Bob沒有權限",
+            "[backend] 聯絡owner@example.test處理",
+            "[backend] 識別碼12345678-1234-4234-9234-1234567890ab無效",
+            "[backend] 網卡00:11:22:33:44:55離線",
+            "[backend] 位址192.168.10.25逾時",
+            "[backend] 裝置serial number：S6B0 NL0T，已中斷連線",
+            "[backend] 讀取/battery/LGC-LGC8.7_1/level/0失敗",
+            "[backend] 溫度/風扇/電壓都無法讀取");
+
+        string bundlePath = Path.Combine(scope.Directory, "support.zip");
+        DiagnosticBundleExporter.Export(bundlePath, Capture(scope, config: config));
+        using var archive = ZipFile.OpenRead(bundlePath);
+        string recent = ReadEntry(archive, "recent-diagnostics.log");
+        AssertAbsent(recent, "Bob", "owner", "example.test", "1234567890ab", "00:11:22", "192.168", "S6B0", "NL0T", "LGC");
+        foreach (string readable in new[]
+                 {
+                     "使用者<redacted>沒有權限", "聯絡<email>處理", "識別碼<guid>無效", "網卡<mac-address>離線",
+                     "位址<ip-address>逾時", "serial number：<redacted>，已中斷連線", "讀取<sensor-id>", "溫度/風扇/電壓都無法讀取",
+                 })
+            Check.True(recent.Contains(readable, StringComparison.Ordinal),
+                "Only the identifier should be removed from the text: " + readable);
+    }
+
+    /// <summary>LibreHardwareMonitor has sensors that are simply called "Memory" or "Voltage".</summary>
+    public static void ErrorTextStaysReadable()
+    {
+        using var scope = new ScopedLog();
+        const string error = "OutOfMemoryException: Insufficient memory to continue the execution of the program.";
+        scope.Append("[backend] Reading failed -- " + error);
+        SensorHealthSnapshot health = default(SensorHealthSnapshot) with { LastFailure = error };
+
+        string bundlePath = Path.Combine(scope.Directory, "support.zip");
+        DiagnosticBundleExporter.Export(bundlePath, Capture(scope, new[] { Sensor("/ram/0", "RAM", "Memory", "Memory") }, health));
+        using var archive = ZipFile.OpenRead(bundlePath);
+        Check.True(ReadEntry(archive, "recent-diagnostics.log").Contains(error, StringComparison.Ordinal)
+                   && ReadEntry(archive, "summary.json").Contains(error, StringComparison.Ordinal),
+            "A plain word is not an identifier, and removing it would hide what went wrong.");
     }
 
     /// <summary>Shortening a full log must not cut an identifier in half and ship the other half.</summary>

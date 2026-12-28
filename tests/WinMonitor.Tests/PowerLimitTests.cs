@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Reflection;
 using System.Text.Json;
+using LibreHardwareMonitor.Hardware;
 using WinMonitor.Config;
 using WinMonitor.Core;
 using WinMonitor.Localization;
@@ -213,14 +214,12 @@ internal static class PowerLimitTests
         using var service = new SensorService(() => config,
             new PowerLimitMonitor(() => now, () => PowerSource.External, () => new FakeCounters { Reading = Slow }));
         // Keep the check independent of this computer's temperature and driver.
-        typeof(SensorService).GetField("_intelThermalStatusInitializationAttempted", BindingFlags.Instance | BindingFlags.NonPublic)!
-            .SetValue(service, true);
-        MethodInfo poll = typeof(SensorService).GetMethod("Poll", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        SetField(service, "_intelThermalStatusInitializationAttempted", true);
         var events = new List<PowerLimitEvent>();
         service.PowerLimitChanged += events.Add;
         void RunFor(int seconds)
         {
-            for (int i = 0; i < seconds; i++) { now += 1000; poll.Invoke(service, null); }
+            for (int i = 0; i < seconds; i++) { now += 1000; PollMethod.Invoke(service, null); }
         }
 
         RunFor(25);
@@ -248,6 +247,174 @@ internal static class PowerLimitTests
         Check.True(text.Contains("[power] Possible power-supply limit started: 0.6 GHz, perf 28%, busy 75%", StringComparison.Ordinal)
                    && text.Contains("[power] Possible power-supply limit ended:", StringComparison.Ordinal),
             "Both ends should be in winmonitor.log together with the readings.");
+    }
+
+    /// <summary>The power readings of an event, as LibreHardwareMonitor presents them.</summary>
+    public static void PowerReadingsAreQuoted()
+    {
+        PowerLimitEvent[] unplugged = EventsWith(cpuWatts: 6.1f, "Charge Rate", batteryWatts: 18f);
+        Check.True(unplugged[0].CpuPowerWatts == 6.1f && unplugged[0].ChargePowerWatts == 18f,
+            "Both readings should be quoted when a slowdown starts.");
+        Check.True(unplugged[1].CpuPowerWatts == 6.1f && unplugged[1].ChargePowerWatts is null,
+            "Right after unplugging, the last charging power is out of date.");
+        PowerLimitEvent[] recovered = EventsWith(cpuWatts: 6.1f, "Charge Rate", batteryWatts: 18f, unplug: false);
+        Check.True(recovered[1].CpuPowerWatts == 6.1f && recovered[1].ChargePowerWatts == 18f,
+            "A slowdown that ends with the charger connected should quote both readings again.");
+
+        PowerLimitEvent[] draining = EventsWith(cpuWatts: 0f, "Discharge Rate", batteryWatts: 9.5f);
+        Check.True(draining[0].ChargePowerWatts == -9.5f,
+            "A battery that drains on external power is evidence and must not look like charging.");
+        Check.True(draining[0].CpuPowerWatts is null, "0 W means that the CPU power could not be read.");
+        Check.Equal(0f, EventsWith(null, "Charge/Discharge Rate", 0f)[0].ChargePowerWatts ?? -1f,
+            "A battery at rest is a valid reading.");
+    }
+
+    private static PowerLimitEvent[] EventsWith(float? cpuWatts, string batterySensor, float? batteryWatts,
+        bool unplug = true)
+    {
+        long now = 0;
+        var source = PowerSource.External;
+        var counters = new FakeCounters { Reading = Slow };
+        using var service = new SensorService(() => new AppConfig(),
+            new PowerLimitMonitor(() => now, () => source, () => counters));
+        object Entry(HardwareType type, string name, float? watts) => Activator.CreateInstance(
+            typeof(SensorService).GetNestedType("SensorEntry", BindingFlags.NonPublic)!,
+            FakeNode.Create<ISensor>(("Name", name), ("Value", watts)),
+            FakeNode.Create<IHardware>(("HardwareType", type)), "/" + name)!;
+
+        SetField(service, "_intelThermalStatusInitializationAttempted", true); // no driver access from a check
+        SetField(service, "_cpuPowerSensor", Entry(HardwareType.Cpu, "CPU Package", cpuWatts));
+        SetField(service, "_batteryPowerSensor", Entry(HardwareType.Battery, batterySensor, batteryWatts));
+        var events = new List<PowerLimitEvent>();
+        service.PowerLimitChanged += events.Add;
+        for (int i = 0; i < 80; i++)
+        {
+            if (i == 40 && unplug) source = PowerSource.Battery;
+            if (i == 40 && !unplug) counters.Reading = Fast;
+            now += 1000;
+            PollMethod.Invoke(service, null);
+        }
+        Check.Equal(2, events.Count, "The slowdown should start and end once.");
+        return events.ToArray();
+    }
+
+    /// <summary>
+    /// The temperature is needed to rule heat out, also when the user switched the throttle sensor
+    /// off. That must not cost anything where the detection cannot report, for example on battery.
+    /// </summary>
+    public static void HeatIsWatchedOnlyOnExternalPower()
+    {
+        long now = 0;
+        var source = PowerSource.Battery;
+        var config = new AppConfig { ThrottleIndicatorEnabled = false };
+        using var service = new SensorService(() => config,
+            new PowerLimitMonitor(() => now, () => source, () => new FakeCounters { Reading = Slow }));
+        IHardware cpu = FakeNode.Create<IHardware>(("HardwareType", HardwareType.Cpu));
+        ISensor temperature = FakeNode.Create<ISensor>(("Name", "CPU Package"), ("Value", 97f));
+        SetField(service, "_intelThermalStatusInitializationAttempted", true); // no driver access from a check
+        SetField(service, "_throttleFallbackSensor", Activator.CreateInstance(
+            typeof(SensorService).GetNestedType("ThrottleInput", BindingFlags.NonPublic)!, temperature, cpu)!);
+        service.SetActiveSensorIds(Array.Empty<string>()); // smart polling with nothing to show
+        int events = 0;
+        service.PowerLimitChanged += _ => events++;
+        int UpdatesDuring(int ticks)
+        {
+            int before = ((FakeNode)(object)cpu).Updates;
+            for (int i = 0; i < ticks; i++) { now += 1000; PollMethod.Invoke(service, null); }
+            return ((FakeNode)(object)cpu).Updates - before;
+        }
+
+        Check.Equal(0, UpdatesDuring(50), "The CPU must not be polled for this feature on battery.");
+        source = PowerSource.External;
+        UpdatesDuring(2);
+        Check.Equal(50, UpdatesDuring(50), "On external power its temperature has to be current.");
+        Check.Equal(0, events, "A CPU at 97 °C is slow because of heat, even if the throttle sensor is off.");
+        source = PowerSource.Battery;
+        UpdatesDuring(1);
+        Check.Equal(0, UpdatesDuring(50), "Unplugging should stop it again.");
+        source = PowerSource.External;
+        config = new AppConfig { ThrottleIndicatorEnabled = false, PowerLimitDetectionEnabled = false };
+        Check.Equal(0, UpdatesDuring(50), "With both settings off the CPU must not be polled either.");
+    }
+
+    /// <summary>
+    /// The whole way through the polling tick: a hot CPU is no power problem, whether or not the
+    /// throttle sensor is shown, and the power event of Windows ends a warning at once.
+    /// </summary>
+    public static void ServiceRulesOutHeatAndNoticesTheCharger()
+    {
+        foreach (bool throttleSensor in new[] { true, false })
+        {
+            long now = 0;
+            var config = new AppConfig { ThrottleIndicatorEnabled = throttleSensor, ThrottleSustainSeconds = 0 };
+            using var service = new SensorService(() => config,
+                new PowerLimitMonitor(() => now, () => PowerSource.External, () => new FakeCounters { Reading = Slow }));
+            ISensor temperature = FakeNode.Create<ISensor>(("Name", "CPU Package"), ("Value", 97f));
+            SetField(service, "_intelThermalStatusInitializationAttempted", true); // no driver access from a check
+            SetField(service, "_throttleFallbackSensor", Activator.CreateInstance(
+                typeof(SensorService).GetNestedType("ThrottleInput", BindingFlags.NonPublic)!,
+                temperature, FakeNode.Create<IHardware>(("HardwareType", HardwareType.Cpu)))!);
+            var events = new List<bool>();
+            service.PowerLimitChanged += e => events.Add(e.Started);
+            void RunFor(int seconds)
+            {
+                for (int i = 0; i < seconds; i++) { now += 1000; PollMethod.Invoke(service, null); }
+            }
+
+            RunFor(120);
+            Check.Equal(0, events.Count, "At 97 °C heat explains the slowdown (throttle sensor on: " + throttleSensor + ").");
+            ((FakeNode)(object)temperature).Set("Value", 60f);
+            RunFor(40);
+            Check.Sequence(new[] { true }, events.ToArray(), "At 60 °C the same slowdown should be reported.");
+            service.NotifyPowerSourceChanged();
+            RunFor(1);
+            Check.Sequence(new[] { true, false }, events.ToArray(), "The charger event should end it on the next tick.");
+        }
+    }
+
+    public static void PowerSourceMapping()
+    {
+        PowerSource Map(PowerLineStatus line, BatteryChargeStatus battery) => PowerLimitMonitor.ToPowerSource(line, battery);
+        Check.True(Map(PowerLineStatus.Online, BatteryChargeStatus.High) == PowerSource.External
+                   && Map(PowerLineStatus.Online, BatteryChargeStatus.Charging | BatteryChargeStatus.Low) == PowerSource.External,
+            "A laptop on its charger runs on external power.");
+        Check.True(Map(PowerLineStatus.Offline, BatteryChargeStatus.High) == PowerSource.Battery,
+            "A laptop without its charger runs on battery.");
+        Check.True(Map(PowerLineStatus.Unknown, BatteryChargeStatus.High) == PowerSource.Unknown,
+            "An unknown line state must not be guessed.");
+        Check.True(Map(PowerLineStatus.Online, BatteryChargeStatus.NoSystemBattery) == PowerSource.Unknown
+                   && Map(PowerLineStatus.Online, BatteryChargeStatus.Unknown) == PowerSource.Unknown,
+            "Without a battery nobody may be told to unplug the computer.");
+    }
+
+    private static readonly MethodInfo PollMethod =
+        typeof(SensorService).GetMethod("Poll", BindingFlags.Instance | BindingFlags.NonPublic)!;
+
+    private static void SetField(SensorService service, string field, object value)
+        => typeof(SensorService).GetField(field, BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(service, value);
+
+    /// <summary>Answers property reads of a LibreHardwareMonitor interface with fixed values.</summary>
+    internal class FakeNode : DispatchProxy
+    {
+        private readonly Dictionary<string, object?> _values = new();
+        public int Updates { get; private set; }
+
+        public static T Create<T>(params (string Property, object? Value)[] values) where T : class
+        {
+            T proxy = Create<T, FakeNode>();
+            foreach ((string property, object? value) in values)
+                ((FakeNode)(object)proxy).Set(property, value);
+            return proxy;
+        }
+
+        public void Set(string property, object? value) => _values["get_" + property] = value;
+
+        protected override object? Invoke(MethodInfo? method, object?[]? args)
+        {
+            if (method!.Name != nameof(IHardware.Update)) return _values[method.Name];
+            Updates++;
+            return null;
+        }
     }
 
     public static void EventTextAndDefaults()
@@ -280,9 +447,10 @@ internal static class PowerLimitTests
             ThermalEventLog.Record(ThermalEventKind.PowerLimitStarted, Loc.T("power_limit.event"), 28.8f, "0.6 GHz");
             ThermalEventLog.Record(ThermalEventKind.PowerLimitEnded, Loc.T("power_limit.event"), 28.8f, "0.6 GHz");
             string[] lines = ThermalEventLog.Describe(12).Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries);
-            Check.True(lines.Length == 2 && lines[0].Contains("POWER<  CPU 可能供電不足  0.6 GHz", StringComparison.Ordinal)
-                       && lines[1].Contains("POWER>  CPU 可能供電不足  0.6 GHz", StringComparison.Ordinal),
-                "The event list should show both ends with their readings.");
+            Check.True(lines.Length == 4 && lines[0].Contains("POWER<  CPU 可能供電不足", StringComparison.Ordinal)
+                       && lines[1] == "    0.6 GHz" && lines[2].Contains("POWER>  CPU 可能供電不足", StringComparison.Ordinal)
+                       && lines[3] == "    0.6 GHz",
+                "The event list should show both ends, each with its readings on a line of its own.");
         }
         finally
         {
@@ -357,7 +525,7 @@ internal static class PowerLimitTests
 
     private sealed class FakeCounters : ICpuPerformanceCounters
     {
-        public CpuPerformanceReading Reading { get; init; }
+        public CpuPerformanceReading Reading { get; set; }
         public int Reads { get; private set; }
         public bool Disposed { get; private set; }
         public double BaseFrequencyGhz => 2.2;

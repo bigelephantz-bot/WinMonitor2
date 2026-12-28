@@ -57,8 +57,9 @@ public static class DiagnosticBundleExporter
 
     // The rolling log is written for the person who owns the machine and keeps growing new kinds of
     // entries, so nothing in it is shared by default. These categories were reviewed: they carry
-    // lifecycle facts and exception text only. Any other line keeps its time and category and loses
-    // the rest. "thermal" is absent on purpose, because it names the application in the foreground.
+    // lifecycle facts, exception text, battery health and the readings of a suspected power-supply
+    // limit. Any other line keeps its time and category and loses the rest. "thermal" is absent on
+    // purpose, because it names the application in the foreground.
     private static readonly HashSet<string> ShareableLogCategories = new(StringComparer.Ordinal)
     {
         "app", "backend", "battery", "config", "ec", "export", "history", "logging",
@@ -69,21 +70,27 @@ public static class DiagnosticBundleExporter
         @"^(?<stamp>\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3}) \[(?<category>\w+)\] (?<message>.*)$",
         RegexOptions.CultureInvariant);
 
+    // A record that was torn off mid-write can have the next one glued to it, with its own category.
+    private static readonly Regex EmbeddedRecordPattern = new(
+        @"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3} \[\w+\] ", RegexOptions.CultureInvariant);
+
     // A path can occur inside an OS exception. Once a drive/UNC/file URI starts, redact the
     // remainder of that log line. Losing a little error prose is preferable to leaking a path.
+    // Boundaries are spelled out in ASCII: \b and \w count Chinese characters as part of a word, so
+    // an address in running Chinese text would have no boundary and stay readable.
     private static readonly (Regex Pattern, string Token)[] RedactionRules =
     {
         (Rule(@"file://.*"), "<path>"),
         (Rule(@"(?<![a-z0-9])(?:[a-z]:[\\/]|\\\\).*"), "<path>"),
-        (Rule(@"\b[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}\b"), "<email>"),
-        (Rule(@"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b"), "<guid>"),
+        (Rule(@"(?<![a-z0-9._%+-])[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}"), "<email>"),
+        (Rule(@"(?<![a-z0-9_])[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?![a-z0-9_])"), "<guid>"),
         (Rule(@"(?<![\d.]|version\W{1,2}|\bv)(?:\d{1,3}\.){3}\d{1,3}(?!\d)"), "<ip-address>"), // not Version=0.9.6.0
-        (Rule(@"\b(?:[0-9a-f]{2}[:-]){5}[0-9a-f]{2}\b"), "<mac-address>"),
-        (Rule(@"(?<=\b(?:serial\s*(?:number|no\.?)?|service\s*tag|(?:computer|machine|host)\s*name|host)\s*[:=]\s*)[^\s,;][^,;]*"),
+        (Rule(@"(?<![a-z0-9_])(?:[0-9a-f]{2}[:-]){5}[0-9a-f]{2}(?![a-z0-9_])"), "<mac-address>"),
+        (Rule(@"(?<=(?<![a-z0-9_])(?:serial\s*(?:number|no\.?)?|service\s*tag|(?:computer|machine|host)\s*name|host)\s*[:=：]\s*)[^\s,;，；][^,;，；]*"),
             "<redacted>"),
         // Sensor ids by shape, because the log also covers hardware that is no longer listed: older
         // versions named the sensor in backfill errors, and a config parse error quotes its key.
-        (Rule(@"(?<![\w/:])/\w[^\s/'""\]]*(?:/[^\s/'""\]]+)+"), "<sensor-id>"),
+        (Rule(@"(?<![a-z0-9_/:])/[a-z0-9_][^\s/'""\]]*(?:/[^\s/'""\]]+)+"), "<sensor-id>"),
     };
 
     private static Regex Rule(string pattern)
@@ -118,8 +125,11 @@ public static class DiagnosticBundleExporter
             SensorDescriptor descriptor = descriptors[i];
             AddSensitiveValue(sensitiveValues, descriptor.Id);
             AddSensitiveValue(sensitiveValues, descriptor.HardwareName);
-            AddSensitiveValue(sensitiveValues, descriptor.Name);
-            AddSensitiveValue(sensitiveValues, descriptor.DisplayName);
+            // A name of one plain word ("Memory", "Voltage") is library vocabulary. It identifies
+            // nothing, and removing it would damage error text such as "OutOfMemoryException".
+            // Labels the user typed are added below, whatever they look like.
+            if (!descriptor.Name.All(char.IsAsciiLetter)) AddSensitiveValue(sensitiveValues, descriptor.Name);
+            if (!descriptor.DisplayName.All(char.IsAsciiLetter)) AddSensitiveValue(sensitiveValues, descriptor.DisplayName);
             var key = (descriptor.Category, descriptor.Quantity);
             capabilityCounts.TryGetValue(key, out var counts);
 
@@ -204,7 +214,8 @@ public static class DiagnosticBundleExporter
                     "raw configuration and crash logs",
                     "sensor identifiers, sensor names and hardware names",
                     "profile names, user labels, window positions and sound paths",
-                    "CSV history and live sensor values, except those logged with a suspected power-supply limit",
+                    "CSV history and live sensor values, except battery health, capacity and cycle count, "
+                        + "and the readings logged with a suspected power-supply limit",
                     "the sensor and foreground application behind each thermal event",
                 },
                 Redacted: new[]
@@ -339,8 +350,8 @@ public static class DiagnosticBundleExporter
                  at += identifier.Length)
             {
                 int end = at + identifier.Length;
-                if (wholeWord && ((at > 0 && char.IsLetterOrDigit(text[at - 1]))
-                                  || (end < text.Length && char.IsLetterOrDigit(text[end])))) continue;
+                if (wholeWord && ((at > 0 && char.IsAsciiLetterOrDigit(text[at - 1]))
+                                  || (end < text.Length && char.IsAsciiLetterOrDigit(text[end])))) continue;
                 hits.Add((at, end, "<redacted>"));
             }
         }
@@ -422,6 +433,7 @@ public static class DiagnosticBundleExporter
 
         string category = match.Groups["category"].Value;
         string message = match.Groups["message"].Value;
+        if (EmbeddedRecordPattern.IsMatch(message)) return "[Unrecognized line withheld.]";
         string prefix = match.Groups["stamp"].Value + " [" + category + "] ";
         if (ShareableLogCategories.Contains(category)) return prefix + Redact(message, identifiers);
 
@@ -443,11 +455,11 @@ public static class DiagnosticBundleExporter
             - Sensor capabilities aggregated by category and quantity
             - Polling health, failure reason and session-history health
             - The recent rolling diagnostic log after automatic redaction: start, stop, sleep and
-              hardware events with local times, battery health and capacity, error text, and the CPU
-              speed, load and power recorded with a suspected power-supply limit
+              hardware events with local times, battery health, capacity and cycle count, error text,
+              and the CPU speed, load and power recorded with a suspected power-supply limit
 
             Excluded by design:
-            - Raw config.json, crash.log, CSV history and all other live sensor values
+            - Raw config.json, crash.log, CSV history and all other sensor values
             - Sensor IDs/names, hardware names, profile names and user labels
             - Window positions, custom sound paths and other free-form setting values
             - The sensor, reading and foreground application of thermal events (only the time and

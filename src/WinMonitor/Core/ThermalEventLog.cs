@@ -134,10 +134,10 @@ public static class ThermalEventLog
             sb.Append("  ").Append(e.SensorName);
             if (e.Kind == ThermalEventKind.Alert)
                 sb.Append(' ').Append(e.Value.ToString("0.#", CultureInfo.CurrentCulture));
-            if (e.Detail.Length > 0)
-                sb.Append("  ").Append(e.Detail);
             if (e.ForegroundProcess.Length > 0)
                 sb.Append("  [").Append(e.ForegroundProcess).Append(']');
+            if (e.Detail.Length > 0)
+                sb.AppendLine().Append("    ").Append(e.Detail);
             sb.AppendLine();
         }
         return sb.ToString();

@@ -114,7 +114,9 @@ internal sealed class CpuPerformanceCounters : ICpuPerformanceCounters
     /// </summary>
     private static uint ReadBaseFrequency(out uint megahertz)
     {
-        var processors = new ProcessorPowerInformation[Environment.ProcessorCount];
+        // The call needs room for every installed logical processor, while ProcessorCount covers only
+        // those this process may use. A larger buffer is accepted.
+        var processors = new ProcessorPowerInformation[Math.Max(64, Environment.ProcessorCount)];
         uint status = CallNtPowerInformation(ProcessorInformation, 0, 0, processors,
             (uint)(processors.Length * Marshal.SizeOf<ProcessorPowerInformation>()));
         megahertz = processors[0].MaxMhz;

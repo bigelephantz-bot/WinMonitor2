@@ -14,7 +14,7 @@ WinMonitor is a lightweight Windows hardware monitor built with .NET 10 WinForms
 - Exports every recorded sample from the current application session as a time-series CSV. Optional background logging writes daily CSV files.
 - Exports a de-identified support ZIP with versions, a safe settings summary, aggregated sensor capabilities, failures, and redacted recent diagnostics.
 - Reports CPU thermal-throttling state when supported, with a temperature-based fallback when direct MSR status is unavailable.
-- Warns when a busy CPU stays far below its base speed on external power although neither heat nor the Windows power plan explains it, which can mean that the charger supplies too little power.
+- Warns when a busy CPU stays far below its base speed on external power although neither heat nor a Windows power-plan limit is detected, which can mean that the charger supplies too little power. Only for computers with a battery; without elevation, heat may go undetected.
 - Includes read-only ACPI EC support for known LG gram fan-speed registers. WinMonitor never writes EC registers.
 
 ## Requirements
