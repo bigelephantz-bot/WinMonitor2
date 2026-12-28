@@ -12,7 +12,9 @@ WinMonitor is a lightweight Windows hardware monitor built with .NET 10 WinForms
 - Charts selected sensors over 1, 3, 5, 10, 20, 30, or 60 minutes. Quantity groups use independent Y axes, distinct markers, and hover labels.
 - Provides threshold alerts, profiles, automatic startup, adaptive polling, daily peak reset, and English/Traditional Chinese UI.
 - Exports every recorded sample from the current application session as a time-series CSV. Optional background logging writes daily CSV files.
+- Exports a de-identified support ZIP with versions, a safe settings summary, aggregated sensor capabilities, failures, and redacted recent diagnostics.
 - Reports CPU thermal-throttling state when supported, with a temperature-based fallback when direct MSR status is unavailable.
+- Warns when a busy CPU stays far below its base speed on external power although neither heat nor a Windows power-plan limit is detected, which can mean that the charger supplies too little power. Only for computers with a battery; without elevation, heat may go undetected.
 - Includes read-only ACPI EC support for known LG gram fan-speed registers. WinMonitor never writes EC registers.
 
 ## Requirements
@@ -44,6 +46,10 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\publish.ps1
 ```
 
 `publish.ps1` creates installed and portable builds under `dist\`. The portable build stores configuration beside the executable; the installed build uses `%AppData%\WinMonitor`.
+
+## Support Bundles
+
+Open **Settings → Diagnostics → Export support bundle** to create a ZIP for support or engineering triage. Raw configuration, sensor/hardware names, history values, foreground application names, user paths and machine/user identifiers are excluded or redacted by default. See [Diagnostic-Bundle.md](docs/Diagnostic-Bundle.md) for the exact contents and privacy boundary; review the files before sharing if stricter organizational rules apply.
 
 ## Project Layout
 

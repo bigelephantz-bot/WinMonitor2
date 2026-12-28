@@ -12,7 +12,7 @@ public sealed partial class SettingsForm
     private ComboBox _cboLanguage = null!, _cboTheme = null!, _cboUnits = null!, _cboPoll = null!;
     private CheckBox _chkAutostart = null!, _chkStartMin = null!, _chkCloseToTray = null!, _chkConfirmClose = null!, _chkLogging = null!;
     private CheckBox _chkBatteryAdaptive = null!, _chkShowCores = null!, _chkFlagStatic = null!;
-    private CheckBox _chkHotkey = null!, _chkThrottle = null!, _chkThrottleToast = null!;
+    private CheckBox _chkHotkey = null!, _chkThrottle = null!, _chkThrottleToast = null!, _chkPowerLimit = null!;
     private CheckBox _chkAutoResetDaily = null!, _chkResetOnResume = null!;
     private DateTimePicker _dtpAutoReset = null!;
     private NumericUpDown _numDelay = null!, _numLogInterval = null!, _numLogRetention = null!, _numEcThrottle = null!;
@@ -166,6 +166,10 @@ public sealed partial class SettingsForm
         _chkThrottleToast.CheckedChanged += (_, _) => { if (!_loading) Config.ThrottleToast = _chkThrottleToast.Checked; };
         AddOptionFullRow("tip.general.throttle_toast", _chkThrottleToast, indent: 22);
 
+        _chkPowerLimit = NewCheck(Loc.T("set.power_limit"), 0, 0);
+        _chkPowerLimit.CheckedChanged += (_, _) => { if (!_loading) Config.PowerLimitDetectionEnabled = _chkPowerLimit.Checked; };
+        AddOptionFullRow("tip.general.power_limit", _chkPowerLimit);
+
         _chkAutoResetDaily = NewCheck(Loc.T("set.autoreset_daily"), 0, 0);
         _chkAutoResetDaily.CheckedChanged += (_, _) =>
         {
@@ -258,6 +262,7 @@ public sealed partial class SettingsForm
             _chkThrottle.Checked = c.ThrottleIndicatorEnabled;
             _chkThrottleToast.Checked = c.ThrottleToast;
             _chkThrottleToast.Enabled = c.ThrottleIndicatorEnabled;
+            _chkPowerLimit.Checked = c.PowerLimitDetectionEnabled;
             _chkAutoResetDaily.Checked = c.AutoResetPeaksDaily;
             _dtpAutoReset.Value = ParseAutoResetTime(c.AutoResetTime);
             _dtpAutoReset.Enabled = c.AutoResetPeaksDaily;
